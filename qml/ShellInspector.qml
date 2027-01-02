@@ -24,9 +24,15 @@ Item {
     /// §B2: like the sidebar, the pane's show and hide travel its
     /// own width; the drag handle never touches this factor.
     property real reveal: inspector.wanted ? 1 : 0
+    /// Space reserved in the main row. Only claimed once the slide-in finishes
+    /// (and released immediately on close) so the file grid keeps one steady
+    /// width across every animation frame instead of reflowing every tick.
+    readonly property int reservedWidth: (inspector.wanted && inspector.reveal >= 1)
+        ? inspector.targetWidth : 0
     width: Math.round(inspector.targetWidth * inspector.reveal)
     height: parent.height
     visible: width > 0
+    clip: width < inspector.targetWidth
 
     Behavior on reveal {
         enabled: Theme.motion
@@ -106,7 +112,10 @@ Item {
     Loader {
         id: loader
 
-        anchors.fill: parent
+        anchors.top: parent.top
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        width: inspector.targetWidth
         active: inspector.onceShown
         sourceComponent: Component {
             Inspector {

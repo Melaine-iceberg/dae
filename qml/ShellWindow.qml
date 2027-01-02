@@ -3188,7 +3188,7 @@ Window {
 
             Column {
                 id: contentColumn
-                width: parent.width - sidebarSlot.width - inspector.width
+                width: parent.width - sidebarSlot.width - inspector.reservedWidth
                 height: parent.height
 
                 Item {
@@ -3763,13 +3763,22 @@ Window {
                 }
             }
 
+            }
+
             /// The pane is a 1386-line column and is hidden until Ctrl+I, so
             /// it is built the first time it is shown instead of with the
             /// window (~96 ms per window in the qmlprofiler trace). Calls that
             /// arrive while it is hidden — clearing the selection on every
             /// navigation — are kept and replayed when it loads.
+            ///
+            /// Hosted as a right-anchored sibling of `bodyRow` (mirroring
+            /// `sidebar`) so it slides over the listing during reveal while
+            /// `contentColumn` holds one steady width until the animation lands.
             ShellInspector {
                 id: inspector
+                anchors.right: parent.right
+                y: 0
+                z: 27
                 wanted: root.inspectorVisible
                     && (root.folderActive || root.trashActive)
                     && root.width >= Theme.bpExpanded
@@ -3777,7 +3786,7 @@ Window {
                 dark: root.dark
                 accent: root.accent
                 inTrash: root.trashActive
-                occluded: root.modalOpen
+                occluded: root.modalOpen || inspector.reveal < 1
                 listing: root.activeTab !== null ? root.activeTab.listing : null
                 trashCount: trashModel.count
                 onCloseRequested: {
@@ -3794,7 +3803,6 @@ Window {
                 onPropertiesRequested: function (path) {
                     root.openProperties(path)
                 }
-            }
             }
 
             Rectangle {
@@ -3959,6 +3967,7 @@ Window {
 
             PaneDragHandle {
                 id: inspectorHandle
+                z: 28
                 x: parent.width - inspector.width - 6
                 height: parent.height
                 live: root.inspectorVisible
