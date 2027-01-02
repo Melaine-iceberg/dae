@@ -6474,8 +6474,8 @@
     </message>
     <message>
         <location filename="../SettingsPanel.qml" line="161"/>
-        <source>dae 已注册，等待系统确认</source>
-        <translation>dae가 등록되었으며 시스템 확인을 기다리는 중입니다</translation>
+        <source>dae 已注册，尚未设为默认</source>
+        <translation>dae가 등록되었지만 아직 기본값으로 설정되지 않았습니다</translation>
     </message>
     <message>
         <location filename="../SettingsPanel.qml" line="162"/>
@@ -6790,8 +6790,8 @@
     </message>
     <message>
         <location filename="../SettingsPanel.qml" line="435"/>
-        <source>Windows 需要你在系统设置的「默认应用」页确认 dae。</source>
-        <translation>Windows의 설정 → 기본 앱에서 dae를 확인해야 합니다.</translation>
+        <source>已接管双击文件夹与盘符。如需替换 Win+E，建议使用 PowerToys Keyboard Manager 重映射。</source>
+        <translation>폴더와 드라이브 두 번 클릭을 처리합니다. Win+E를 바꾸려면 PowerToys Keyboard Manager 사용을 권장합니다.</translation>
     </message>
     <message>
         <location filename="../SettingsPanel.qml" line="437"/>

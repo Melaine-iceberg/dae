@@ -219,8 +219,8 @@ fn friendly_code(code: &str) -> Option<&'static str> {
 /// Returns an empty string for unknown codes so the panel hides that line.
 pub(crate) fn default_manager_detail(code: &str) -> &'static str {
     match code {
-        "default_manager.finish_in_system_settings" => {
-            "Confirm dae on the Default apps page in Windows Settings."
+        "default_manager.windows_default_note" => {
+            "Handles double-clicking folders and drives. To remap Win+E, use PowerToys Keyboard Manager."
         }
         "default_manager.cannot_unset_macos" => {
             "macOS does not allow apps to remove their default status. Choose another app in Finder settings."
@@ -330,8 +330,8 @@ mod tests {
             "Could not set the default file manager"
         );
         assert_eq!(
-            default_manager_detail("default_manager.finish_in_system_settings"),
-            "Confirm dae on the Default apps page in Windows Settings."
+            default_manager_detail("default_manager.windows_default_note"),
+            "Handles double-clicking folders and drives. To remap Win+E, use PowerToys Keyboard Manager."
         );
         assert_eq!(
             default_manager_detail("default_manager.stale_handler"),

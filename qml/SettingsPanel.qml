@@ -195,7 +195,7 @@ FocusScope {
             : Workspace.defaultManagerIsDefault
                 ? qsTr("dae 已是默认文件管理器")
                 : Workspace.defaultManagerIsRegistered
-                    ? qsTr("dae 已注册，等待系统确认")
+                    ? qsTr("dae 已注册，尚未设为默认")
                     : qsTr("dae 不是默认文件管理器")
     readonly property color defaultManagerStateColor: Workspace.defaultManagerIsDefault
         ? Theme.success
@@ -642,8 +642,8 @@ FocusScope {
     /// The platform layer reports the manual follow-up as a fixed sentence.
     function localizeDetail(text: string): string {
         switch (text) {
-        case "Confirm dae on the Default apps page in Windows Settings.":
-            return qsTr("Windows 需要你在系统设置的「默认应用」页确认 dae。")
+        case "Handles double-clicking folders and drives. To remap Win+E, use PowerToys Keyboard Manager.":
+            return qsTr("已接管双击文件夹与盘符。如需替换 Win+E，建议使用 PowerToys Keyboard Manager 重映射。")
         case "macOS does not allow apps to remove their default status. Choose another app in Finder settings.":
             return qsTr("macOS 不允许应用自行取消默认身份，请在访达的设置中选择其他应用。")
         case "The registered file manager entry is out of date. Set dae as the default again.":

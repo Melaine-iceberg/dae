@@ -6,11 +6,12 @@
 //!   `public.folder`. The bundle has to advertise the folder document type
 //!   (see `packaging/qt/Info.plist`); LaunchServices exposes no unset.
 //! - **Linux**: a generated `.desktop` entry registered through `xdg-mime`.
-//! - **Windows**: HKCU ProgID plus `Directory` shell/OpenWithProgids keys.
-//!   Windows 8+ protects the folder `UserChoice` with a per-user hash that
-//!   cannot be forged safely, so we register everything and report
-//!   `is_registered` (not `is_default`) until the user confirms dae in the
-//!   system default-apps page.
+//! - **Windows**: HKCU ProgID, `Directory\OpenWithProgids`, and default
+//!   `dae` shell verbs under `HKCU\Software\Classes\Directory\shell` and
+//!   `HKCU\Software\Classes\Drive\shell` (mirroring OneCommander / Double
+//!   Commander). `Folder` and `DelegateExecute` are intentionally left
+//!   untouched so virtual namespaces (Control Panel, Recycle Bin) stay intact
+//!   and security software does not flag UAC-bypass heuristics.
 //!
 //! This is the Qt shell's port of `src-tauri/src/default_manager.rs`; both
 //! shells use the same registry keys and desktop-entry id, so switching shells
@@ -743,13 +744,17 @@ mod windows_impl {
     use windows::core::PCWSTR;
 
     const PROGID: &str = "dae.folder";
-    const CLASSES_DIR_PROGID: &str = r"Software\Classes\Directory";
-    const USERCHOICE_KEY: &str =
-        r"Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\Directory\UserChoice";
-    const FINISH_IN_SETTINGS: &str = "default_manager.finish_in_system_settings";
+    const VERB: &str = "dae";
+    const CLASSES_DIR: &str = r"Software\Classes\Directory";
+    const CLASSES_DRIVE: &str = r"Software\Classes\Drive";
+    const WINDOWS_DEFAULT_NOTE: &str = "default_manager.windows_default_note";
 
+    /// Appends `\.` to `%1` so a drive root like `C:\` expands to `"C:\\."`
+    /// instead of `"C:\"` (where `\"` would escape the closing quote under
+    /// Windows command-line parsing). `activation::resolve_directory` strips
+    /// the trailing dot segment on receipt.
     fn launch_command(exe: &Path) -> String {
-        format!("\"{}\" \"%1\"", exe.to_string_lossy())
+        format!("\"{}\" \"%1\\.\"", exe.to_string_lossy())
     }
 
     fn icon_value(exe: &Path) -> String {
@@ -970,9 +975,14 @@ mod windows_impl {
             return;
         }
         let name_w = wide(name);
+        let value_name = if name.is_empty() {
+            PCWSTR::null()
+        } else {
+            PCWSTR(name_w.as_ptr())
+        };
         // SAFETY: `name_w` is null-terminated and outlives the call.
         unsafe {
-            let _ = RegDeleteValueW(handle, PCWSTR(name_w.as_ptr()));
+            let _ = RegDeleteValueW(handle, value_name);
         }
         close_key(handle);
     }
@@ -985,13 +995,29 @@ mod windows_impl {
         }
     }
 
+    fn class_is_default(class_key: &str) -> bool {
+        let shell_key = format!(r"{class_key}\shell");
+        if read_string(&shell_key, "").as_deref() != Some(VERB) {
+            return false;
+        }
+        let command_key = format!(r"{class_key}\shell\{VERB}\command");
+        read_string(&command_key, "").is_some_and(|cmd| !cmd.is_empty())
+    }
+
     pub fn status() -> Result<DefaultManagerStatus, FileSystemError> {
-        let user_choice = read_string(USERCHOICE_KEY, "ProgId");
-        let is_default = user_choice.as_deref() == Some(PROGID);
-        let is_registered =
-            is_default || value_exists(&format!("{CLASSES_DIR_PROGID}\\OpenWithProgids"), PROGID);
-        let detail = if is_registered && !is_default {
-            Some(FINISH_IN_SETTINGS.to_string())
+        let dir_default = class_is_default(CLASSES_DIR);
+        let drive_default = class_is_default(CLASSES_DRIVE);
+        let is_default = dir_default && drive_default;
+        let is_registered = is_default
+            || dir_default
+            || drive_default
+            || value_exists(&format!(r"{CLASSES_DIR}\shell\{VERB}\command"), "")
+            || value_exists(&format!(r"{CLASSES_DRIVE}\shell\{VERB}\command"), "")
+            || value_exists(&format!(r"{CLASSES_DIR}\OpenWithProgids"), PROGID);
+        let detail = if is_default {
+            Some(WINDOWS_DEFAULT_NOTE.to_string())
+        } else if is_registered {
+            Some("default_manager.stale_handler".to_string())
         } else {
             None
         };
@@ -1001,6 +1027,23 @@ mod windows_impl {
             is_registered,
             detail,
         })
+    }
+
+    fn register_class_default(class_key: &str, launch: &str) -> Result<(), FileSystemError> {
+        write_default(&format!(r"{class_key}\shell\{VERB}"), "Open with dae")?;
+        write_default(&format!(r"{class_key}\shell\{VERB}\command"), launch)?;
+        // Set our custom verb as the default action for this container class
+        // without touching `shell\open` or `Folder`/`DelegateExecute`.
+        write_default(&format!(r"{class_key}\shell"), VERB)?;
+        Ok(())
+    }
+
+    fn clear_class_default(class_key: &str) {
+        let shell_key = format!(r"{class_key}\shell");
+        if read_string(&shell_key, "").as_deref() == Some(VERB) {
+            delete_value(&shell_key, "");
+        }
+        delete_tree(&format!(r"{class_key}\shell\{VERB}"));
     }
 
     pub fn set() -> Result<DefaultManagerStatus, FileSystemError> {
@@ -1015,22 +1058,15 @@ mod windows_impl {
             &launch,
         )?;
 
-        // Make dae appear in Explorer's "Open with" and the default-apps picker.
-        let open_with = format!("{CLASSES_DIR_PROGID}\\OpenWithProgids");
+        // Keep Explorer's "Open with" entry alongside the default verb.
+        let open_with = format!(r"{CLASSES_DIR}\OpenWithProgids");
         let handle = create_key(&open_with)?;
         let marker = set_value(handle, PROGID, "");
         close_key(handle);
         marker?;
 
-        // Immediate right-click "Open with dae" entry (works without UserChoice).
-        write_default(
-            &format!("{CLASSES_DIR_PROGID}\\shell\\dae"),
-            "Open with dae",
-        )?;
-        write_default(
-            &format!("{CLASSES_DIR_PROGID}\\shell\\dae\\command"),
-            &launch,
-        )?;
+        register_class_default(CLASSES_DIR, &launch)?;
+        register_class_default(CLASSES_DRIVE, &launch)?;
 
         notify_shell();
         status()
@@ -1038,8 +1074,9 @@ mod windows_impl {
 
     pub fn unset() -> Result<DefaultManagerStatus, FileSystemError> {
         delete_tree(&format!(r"Software\Classes\{PROGID}"));
-        delete_tree(&format!("{CLASSES_DIR_PROGID}\\shell\\dae"));
-        delete_value(&format!("{CLASSES_DIR_PROGID}\\OpenWithProgids"), PROGID);
+        delete_value(&format!(r"{CLASSES_DIR}\OpenWithProgids"), PROGID);
+        clear_class_default(CLASSES_DIR);
+        clear_class_default(CLASSES_DRIVE);
         notify_shell();
         status()
     }
@@ -1097,7 +1134,7 @@ mod windows_impl {
             let exe = Path::new(r"C:\Program Files\dae\dae.exe");
             assert_eq!(
                 launch_command(exe),
-                "\"C:\\Program Files\\dae\\dae.exe\" \"%1\""
+                "\"C:\\Program Files\\dae\\dae.exe\" \"%1\\.\""
             );
             assert_eq!(icon_value(exe), "\"C:\\Program Files\\dae\\dae.exe\",0");
         }

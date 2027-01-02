@@ -6486,8 +6486,8 @@
     </message>
     <message>
         <location filename="../SettingsPanel.qml" line="161"/>
-        <source>dae 已注册，等待系统确认</source>
-        <translation>dae está registrado y esperando la confirmación del sistema</translation>
+        <source>dae 已注册，尚未设为默认</source>
+        <translation>dae está registrado, aún no es el predeterminado</translation>
     </message>
     <message>
         <location filename="../SettingsPanel.qml" line="162"/>
@@ -6802,8 +6802,8 @@
     </message>
     <message>
         <location filename="../SettingsPanel.qml" line="435"/>
-        <source>Windows 需要你在系统设置的「默认应用」页确认 dae。</source>
-        <translation>Windows le pide que confirme dae en Configuración → Aplicaciones predeterminadas.</translation>
+        <source>已接管双击文件夹与盘符。如需替换 Win+E，建议使用 PowerToys Keyboard Manager 重映射。</source>
+        <translation>Abre carpetas y unidades con doble clic. Para reasignar Win+E, use PowerToys Keyboard Manager.</translation>
     </message>
     <message>
         <location filename="../SettingsPanel.qml" line="437"/>

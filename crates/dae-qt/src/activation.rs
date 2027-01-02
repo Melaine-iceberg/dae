@@ -421,7 +421,7 @@ fn query_path_value(query: &str) -> Option<String> {
 /// A target becomes its own directory when it is one, or its parent when it is
 /// a file. Relative targets are resolved against the launching directory.
 fn resolve_directory(path: &Path, base: &Path) -> Option<PathBuf> {
-    let candidate = candidate_path(path, base);
+    let candidate = strip_trailing_dot_segment(candidate_path(path, base));
 
     if candidate.is_dir() {
         return Some(candidate);
@@ -433,6 +433,29 @@ fn resolve_directory(path: &Path, base: &Path) -> Option<PathBuf> {
             .map(Path::to_path_buf);
     }
     None
+}
+
+/// Normalizes Windows `"%1\."` shell-verb arguments back to the clean path
+/// (e.g. `C:\.` / `C:\\.` -> `C:\`, `C:\dir\.` -> `C:\dir`).
+#[cfg(windows)]
+fn strip_trailing_dot_segment(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    let Some(prefix) = raw.strip_suffix(r"\.").or_else(|| raw.strip_suffix("/.")) else {
+        return path;
+    };
+    let trimmed = prefix.trim_end_matches(['\\', '/']);
+    if trimmed.len() == 2 && trimmed.as_bytes()[1] == b':' {
+        return PathBuf::from(format!(r"{trimmed}\"));
+    }
+    if !trimmed.is_empty() {
+        return PathBuf::from(trimmed);
+    }
+    path
+}
+
+#[cfg(not(windows))]
+fn strip_trailing_dot_segment(path: PathBuf) -> PathBuf {
+    path
 }
 
 fn candidate_path(path: &Path, base: &Path) -> PathBuf {
@@ -866,6 +889,31 @@ mod tests {
         );
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["select"], file.to_string_lossy().as_ref());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_trailing_dot_segment_normalizes_drives_and_folders() {
+        assert_eq!(
+            strip_trailing_dot_segment(PathBuf::from(r"C:\.")),
+            PathBuf::from(r"C:\")
+        );
+        assert_eq!(
+            strip_trailing_dot_segment(PathBuf::from(r"C:\\.")),
+            PathBuf::from(r"C:\")
+        );
+        assert_eq!(
+            strip_trailing_dot_segment(PathBuf::from(r"C:\Users\Demo\.")),
+            PathBuf::from(r"C:\Users\Demo")
+        );
+        assert_eq!(
+            strip_trailing_dot_segment(PathBuf::from(r"\\server\share\.")),
+            PathBuf::from(r"\\server\share")
+        );
+        assert_eq!(
+            strip_trailing_dot_segment(PathBuf::from(r"C:\Users\Demo\..")),
+            PathBuf::from(r"C:\Users\Demo\..")
+        );
     }
 
     #[test]
