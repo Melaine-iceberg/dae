@@ -79,6 +79,7 @@ pub mod icons;
 pub mod ime;
 pub mod jump_list;
 mod linux_desktop;
+mod windows_desktop;
 pub mod logging;
 pub mod crash;
 #[cfg(windows)]

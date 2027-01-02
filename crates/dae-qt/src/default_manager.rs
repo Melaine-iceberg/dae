@@ -757,8 +757,17 @@ mod windows_impl {
         format!("\"{}\" \"%1\\.\"", exe.to_string_lossy())
     }
 
+    fn icon_value_for(exe: &Path, dark: bool) -> String {
+        format!(
+            "\"{}\",{}",
+            exe.to_string_lossy(),
+            crate::windows_desktop::icon_index(dark)
+        )
+    }
+
+    #[cfg(test)]
     fn icon_value(exe: &Path) -> String {
-        format!("\"{}\",0", exe.to_string_lossy())
+        icon_value_for(exe, false)
     }
 
     /// Encodes a Rust string as a null-terminated UTF-16 vector for PCWSTR.
@@ -1049,7 +1058,7 @@ mod windows_impl {
     pub fn set() -> Result<DefaultManagerStatus, FileSystemError> {
         let exe = launch_path()?;
         let launch = launch_command(&exe);
-        let icon = icon_value(&exe);
+        let icon = icon_value_for(&exe, crate::windows_desktop::is_dark());
 
         write_default(&format!(r"Software\Classes\{PROGID}"), "dae")?;
         write_default(&format!(r"Software\Classes\{PROGID}\DefaultIcon"), &icon)?;

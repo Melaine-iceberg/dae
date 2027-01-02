@@ -242,6 +242,7 @@ fn main() {
     }
 
     app.run();
+    dae_qt::window::flush_app_icon();
 }
 
 /// Quits on a timer, for the profiled builds only.

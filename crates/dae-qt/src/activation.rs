@@ -178,6 +178,9 @@ pub fn after_first_frame() {
 
             #[cfg(target_os = "linux")]
             crate::linux_desktop::ensure_registered();
+
+            #[cfg(windows)]
+            crate::windows_desktop::ensure_synced();
         })
     {
         log::warn!(

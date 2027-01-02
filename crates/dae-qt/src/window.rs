@@ -484,6 +484,13 @@ pub fn apply_app_icon(dark: bool) {
     ffi::dae_qt_apply_app_icon(dark);
     #[cfg(target_os = "linux")]
     crate::linux_desktop::sync_app_icon(dark);
+    #[cfg(windows)]
+    crate::windows_desktop::sync_app_icon(dark);
+}
+
+pub fn flush_app_icon() {
+    #[cfg(windows)]
+    crate::windows_desktop::sync_app_icon_now();
 }
 
 pub fn enable_alpha() {
