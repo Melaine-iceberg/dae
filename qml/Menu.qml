@@ -101,6 +101,7 @@ Item {
     property int lockedFlipY: 0
     property bool suppressingFade: false
     property bool suppressingSubmenuFade: false
+    property bool hostClosing: false
     property var anchorBounds: ({
         "gx": 0,
         "gy": 0,
@@ -227,15 +228,27 @@ Item {
         function onWidthChanged(): void { if (root.shown) root.close() }
         function onHeightChanged(): void { if (root.shown) root.close() }
         function onVisibilityChanged(): void {
-            if (root.shown && root.hostWindow !== null
-                && (root.hostWindow.visibility === Window.Minimized
+            if (root.hostWindow === null)
+                return
+            if (root.hostWindow.visible) {
+                root.hostClosing = false
+                return
+            }
+            if (root.shown && (root.hostWindow.visibility === Window.Minimized
                     || root.hostWindow.visibility === Window.Hidden)) {
                 root.close()
             }
         }
         function onClosing(): void {
-            if (root.shown)
-                root.shown = false
+            root.hostClosing = true
+            root.cancelSubmenuTimers()
+            root.suppressingSubmenuFade = true
+            root.submenuOpen = false
+            root.suppressingSubmenuFade = false
+            root.submenuFocused = false
+            root.suppressingFade = true
+            root.shown = false
+            root.suppressingFade = false
         }
     }
 
@@ -968,7 +981,7 @@ Item {
         flags: root.nativePopup
             ? (Qt.Popup | Qt.FramelessWindowHint)
             : (Qt.Tool | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
-        visible: root.everOpened
+        visible: root.everOpened && !root.hostClosing
             && (root.nativePopup ? root.shown : (root.shown || root.menuOpacity > 0.001))
         opacity: root.nativePopup ? 1 : root.menuOpacity
         color: (!nativeBlur && chromeMode === 0) ? Theme.raised : "transparent"
@@ -1181,6 +1194,10 @@ Item {
         }
 
         onClosing: function (close) {
+            if (root.hostClosing) {
+                close.accepted = true
+                return
+            }
             close.accepted = false
             if (root.shown) {
                 if (popupWindow.outsideDismissButton !== 2) {
@@ -1691,7 +1708,7 @@ Item {
         flags: root.nativePopup
             ? (Qt.Popup | Qt.FramelessWindowHint)
             : (Qt.Tool | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint | Qt.WindowDoesNotAcceptFocus)
-        visible: root.everOpened
+        visible: root.everOpened && !root.hostClosing
             && (root.nativePopup
                 ? (root.shown && root.submenuOpen)
                 : ((root.shown && root.submenuOpen) || root.submenuOpacity > 0.001))
@@ -1821,6 +1838,10 @@ Item {
         }
 
         onClosing: function (close) {
+            if (root.hostClosing) {
+                close.accepted = true
+                return
+            }
             close.accepted = false
             root.closeSubmenu()
         }

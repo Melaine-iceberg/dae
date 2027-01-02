@@ -28,6 +28,7 @@ Item {
     property string sharedText: ""
     property bool plateLoaded: false
     property bool shown: false
+    property bool hostClosing: false
 
     width: 0
     height: 0
@@ -54,8 +55,16 @@ Item {
     Connections {
         target: root.Window.window
         function onVisibleChanged(): void {
-            if (root.Window.window !== null && !root.Window.window.visible)
+            if (root.Window.window === null)
+                return
+            if (root.Window.window.visible)
+                root.hostClosing = false
+            else
                 root.hide()
+        }
+        function onClosing(): void {
+            root.hostClosing = true
+            root.hide()
         }
     }
 
@@ -84,6 +93,8 @@ Item {
         const activeTarget = root.sharedTarget !== null ? root.sharedTarget : root.target
         const activeText = root.sharedTarget !== null ? root.sharedText : root.text
         if (activeText === "" || activeTarget === null)
+            return
+        if (root.hostClosing || root.Window.window === null || !root.Window.window.visible)
             return
         if (root.sharedTarget === null && !hover.hovered)
             return
@@ -173,7 +184,7 @@ Item {
                 clickThrough: true
                 dismissOnHostInput: false
 
-                visible: root.shown
+                visible: root.shown && !root.hostClosing
                     && (tipWindow.hostWindow === null || tipWindow.hostWindow.visible)
                 x: tipWindow.useNativePopup ? 0 : Math.round(plate.tipX)
                 y: tipWindow.useNativePopup ? 0 : Math.round(plate.tipY)

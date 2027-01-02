@@ -37,9 +37,10 @@ Item {
         "sh": 1080
     })
 
+    property bool hostClosing: false
     property real windowOpacity: root.visible ? 1 : 0
     Behavior on windowOpacity {
-        enabled: Theme.motion
+        enabled: Theme.motion && !root.hostClosing
         NumberAnimation { duration: Theme.motionOverlay; easing.type: Easing.OutCubic }
     }
 
@@ -236,7 +237,14 @@ Item {
         function onYChanged(): void { if (root.visible) root.close() }
         function onWidthChanged(): void { if (root.visible) root.close() }
         function onHeightChanged(): void { if (root.visible) root.close() }
-        function onClosing(): void { if (root.visible) root.close() }
+        function onVisibleChanged(): void {
+            if (root.hostWindow !== null && root.hostWindow.visible)
+                root.hostClosing = false
+        }
+        function onClosing(): void {
+            root.hostClosing = true
+            root.close()
+        }
     }
 
     Connections {
@@ -256,7 +264,7 @@ Item {
         dismissOnHostInput: true
         grabPopupOnWayland: true
 
-        visible: root.everOpened
+        visible: root.everOpened && !root.hostClosing
             && (useNativePopup
                 ? (root.visible && queueWindow.waylandPlaced)
                 : (root.visible || root.windowOpacity > 0.001))
@@ -295,6 +303,10 @@ Item {
         }
 
         onClosing: function (close) {
+            if (root.hostClosing) {
+                close.accepted = true
+                return
+            }
             close.accepted = false
             if (root.visible)
                 root.close()
@@ -569,7 +581,7 @@ Item {
 
             readonly property int targetHeight: Math.max(36, Math.round(speedColumn.height + 8))
 
-            visible: root.visible && root.speedMenuOpen
+            visible: root.visible && root.speedMenuOpen && !root.hostClosing
                 && (!useNativePopup || waylandPlaced)
             width: 224
             height: 180
