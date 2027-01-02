@@ -837,10 +837,13 @@ Window {
         ShellState.noteActive(root.token, active)
         // Files may have been copied in Explorer while this window was in the
         // background; make the paste affordances follow the system clipboard.
+        // Deferred to avoid re-entering Workspace while a COM/OLE call pumps
+        // WM_ACTIVATE during startup.
         if (active)
-            Workspace.refreshClipboard()
+            Qt.callLater(Workspace.refreshClipboard)
     }
 
+    property bool backdropAppliedBeforeShow: false
     function applyBackdrop(): void {
         chrome.applyMaterial(Appearance.windowMaterial, Appearance.blurEnabled, root.dark)
     }
@@ -852,10 +855,16 @@ Window {
 
     // A hidden window may not have its native view yet (and macOS needs the
     // window to exist before the effect view can be inserted), so apply once
-    // more when the window first becomes visible.
+    // more when the window first becomes visible. On Windows the initial
+    // apply above already configured the attached HWND.
     onVisibleChanged: {
-        if (visible && chrome && chrome.attached)
+        if (visible && chrome && chrome.attached) {
+            if (root.backdropAppliedBeforeShow) {
+                root.backdropAppliedBeforeShow = false
+                return
+            }
             root.applyBackdrop()
+        }
     }
 
     Connections {
@@ -4458,6 +4467,8 @@ Window {
                 root.startupPath = root.config.startupPath
         }
         root.applyBackdrop()
+        if (!root.isMac && !root.isLinux)
+            root.backdropAppliedBeforeShow = true
 
         // The sidebar shows the bin's count, so refresh immediately when
         // landing on the trash view; otherwise defer trash and initial clipboard

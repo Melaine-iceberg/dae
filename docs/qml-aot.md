@@ -1204,12 +1204,15 @@ qml-first-list      716.4
 
 ### 改动与 A/B 开关
 
-- **纯 Win32 占位窗（[`crates/dae-qt/cpp/window.h`](../crates/dae-qt/cpp/window.h)、
+- **后台线程纯 Win32 占位窗（[`crates/dae-qt/cpp/window.h`](../crates/dae-qt/cpp/window.h)、
   [`apps/dae/src/main.rs`](../apps/dae/src/main.rs)、
   [`crates/dae-qt/src/appearance.rs`](../crates/dae-qt/src/appearance.rs)）**：
-  Windows 下在 `dae_qt::init()` 之前显示纯 Win32 `HWND`（`DaeStartupPlaceholder`），
-  同步 `UpdateWindow` 绘制匹配主题的纯色底（`#1f2020` / `#ffffff`）、DWM 圆角与深浅色、
-  禁用窗口动画并立即打点 `shell-frame`；`dae_qt_load_after_shell()` 在 Win32 占位窗激活时直接通过
+  Windows 下在 `dae_qt::init()` 之前于独立后台线程创建并运行纯 Win32 `HWND`（`DaeStartupPlaceholder`），
+  `GWLP_USERDATA` 持有画刷并在 `WM_NCDESTROY` 释放，使用原子标志与 `PostMessageW(WM_APP + 1)`
+  无锁协调销毁并在 `app.run()` 返回后兜底调用 `hide_placeholder()`；主线程不再阻塞等待
+  `CreateWindowExW` / DWM / `UpdateWindow`，立即进入 `dae_qt::init()`、`apply_fonts()` 与字体预热。
+  占位窗线程同步 `UpdateWindow` 绘制匹配主题的纯色底（`#1f2020` / `#ffffff`）、DWM 圆角与深浅色、
+  禁用窗口动画并打点 `shell-frame`；`dae_qt_load_after_shell()` 在原子标志激活时直接通过
   `Qt::QueuedConnection` 投递 `engine->load()`，不再等待占位窗 `frameSwapped`。
   设 `DAE_WIN32_PLACEHOLDER=0` 可回退至旧 `QQuickWindow` 占位窗（且严格保持在
   `dae_qt::init()` 之后创建，确保 `enable_alpha()` 顺序一致）。
@@ -1226,72 +1229,93 @@ qml-first-list      716.4
   39 个 `qtbridge` 类型注册之前；移除冗余 `QFontDatabase::families()` 调用；
   移除启动期重复 `dae_qt_apply_app_icon()`；将 `SymbolsNerdFontMono-Regular.ttf` 改为在
   `TerminalItem::TerminalItem` 首次构造时懒加载。
-- **Windows 剪贴板无锁快路径（[`crates/dae-qt/cpp/clipboard.cpp`](../crates/dae-qt/cpp/clipboard.cpp)、
+- **Windows 剪贴板无锁快路径与防重入（[`crates/dae-qt/cpp/clipboard.cpp`](../crates/dae-qt/cpp/clipboard.cpp)、
   [`qml/ShellWindow.qml`](../qml/ShellWindow.qml)）**：
   Windows 下 `dae_qt_clipboard_has_payload()` 改用 `IsClipboardFormatAvailable`
   （`CF_HDROP` 返回 `false`，检查 `CF_DIB` / `CF_DIBV5` / `CF_BITMAP` / 注册格式 `PNG`
   以及 `CF_UNICODETEXT` / `CF_TEXT`），避免打开剪贴板或调用 `OleGetClipboard()`；
   实际粘贴时 `dae_qt_read_clipboard_payload()` 仍保持原有非空校验。
   同时将 `deferredTrashRefresh` 合并为 `deferredStartupRefresh`（250 ms 单次 `Timer`），
-  移除 `Component.onCompleted` 中的同步 `Workspace.refreshClipboard()`。
+  移除 `Component.onCompleted` 中的同步 `Workspace.refreshClipboard()`，
+  并将 `onActiveChanged` 中的刷新改为 `Qt.callLater(Workspace.refreshClipboard)`，
+  防止启动期 COM/OLE（`CLIPFORMAT_UserSize64` / `OleGetClipboard`）消息泵分发 `WM_ACTIVATE`
+  触发 `processFocusWindowEvent` → `invoke_slot_mut` 的 `BorrowMutError` 重入 panic。
 - **其他延迟与瘦身（[`crates/dae-qt/src/activation.rs`](../crates/dae-qt/src/activation.rs)、
   [`qml/ShellWindow.qml`](../qml/ShellWindow.qml)、[`apps/dae/build.rs`](../apps/dae/build.rs)）**：
   Windows `register_url_scheme()` 与 `warm_shell_commands()` 移至 `after_first_frame()`；
+  Windows 下通过 `backdropAppliedBeforeShow` 消除首次 `visible = true` 时重复调用 `applyBackdrop()`；
   `TearOffWindow.qml` 改为在 `registerWindowFactory` 中懒加载；
   MSVC 新增 `delayimp` 与 `/DELAYLOAD:` 覆盖 `ghostty-vt.dll`、`mfreadwrite.dll`、
   `mfplat.dll`、`virtdisk.dll`、`rstrtmgr.dll`、`wintrust.dll`（保留 `dbghelp.dll` 急切加载以保障崩溃转储）。
 
 ### 实测结果（Windows x86_64，release + AOT，7 组交替配对）
 
-命令参数为目录 `K:\code\dae`，`target/release/dae.exe`（`137,503,232` B），
+命令参数为目录 `K:\code\dae`，`target/release/dae.exe`（`137,504,256` B），
 使用隔离配置目录并预热一次文件缓存后丢弃。`OLD` 关闭两项主特性开关
-（`DAE_WIN32_PLACEHOLDER=0 DAE_D3D11_PREWARM=0`），`NEW` 为默认；两组**均包含**
-共享的启动路径瘦身、字体预热提前、`/DELAYLOAD` 与剪贴板无锁快路径。全部 22 次运行
-均 `clip=0`（零剪贴板重试告警）、零崩溃。
+（`DAE_WIN32_PLACEHOLDER=0 DAE_D3D11_PREWARM=0`），`NEW` 为默认（后台线程 Win32 占位窗 +
+持活 D3D11 预热）；两组**均包含**共享的启动路径瘦身、字体预热提前、`/DELAYLOAD` 与剪贴板无锁快路径。
+全部运行均 `clip=0`（零剪贴板重试告警）、零崩溃。
 
 | 指标（ms，中位数与区间） | `OLD` | `NEW`（默认） | 差值（`NEW − OLD`） |
 |---|---:|---:|---:|
-| `shell-frame`（进程内首像素） | `538.79`（`516.53..568.12`） | **`52.81`**（`49.63..67.69`） | **`−485.98`**（配对中位 **`−485.05`**，`−507.22..−451.81`） |
-| `ext shell-frame`（spawn → 首像素） | `567.25`（`543.22..652.60`） | **`88.51`**（`76.02..179.31`） | **`−478.74`** |
-| `font-warm begin..end` | `61.12..528.49` | `86.31..631.42` | —（与 D3D11 预热重叠） |
-| `d3d11-prewarm begin..end` | — | `53.16..397.69` | —（隐藏在初始化与字体预热内） |
-| `qml-root-completed` | `884.65`（`856.41..974.30`） | **`704.51`**（`656.20..741.64`） | **`−180.14`** |
-| `qml-loaded` | `909.20`（`881.67..1009.24`） | **`760.86`**（`724.83..809.38`） | **`−148.34`** |
-| `qml-first-model` | `1010.61`（`983.30..1123.61`） | **`876.75`**（`822.34..930.02`） | **`−133.86`** |
-| `first-frame`（进程内主窗口首帧） | `1030.56`（`999.00..1140.89`） | **`893.34`**（`838.71..946.63`） | **`−137.22`**（配对中位 **`−171.04`**，`−194.26..−105.66`） |
-| `ext first-frame`（spawn → 主窗口首帧） | `1065.83`（`1025.69..1170.62`） | **`925.37`**（`865.10..1019.95`） | **`−140.46`**（配对中位 **`−176.78`**，`−241.09..−5.74`） |
+| `shell-frame`（进程内首像素） | `462.08`（`457.60..471.79`） | **`73.01`**（`71.15..78.43`） | **`−389.07`**（配对中位 **`−388.99`**，`−400.64..−384.36`） |
+| `ext shell-frame`（spawn → 首像素） | `489.02`（`486.83..498.77`） | **`100.13`**（`98.96..193.30`） | **`−388.89`** |
+| `font-warm begin` | `61.69`（`61.25..62.40`） | `66.20`（`63.81..68.82`） | `+4.51`（多线程化后从 `+25.19` 收窄） |
+| `font-warm end` | `460.49`（`450.59..469.68`） | **`451.55`**（`434.11..468.06`） | **`−8.94`** |
+| `d3d11-prewarm begin..end` | — | `42.14..275.92` | —（隐藏在初始化与字体预热内） |
+| `qml-root-completed` | `725.58`（`722.14..739.67`） | **`507.99`**（`485.37..519.67`） | **`−217.59`** |
+| `qml-loaded` | `747.50`（`744.16..761.95`） | **`562.87`**（`539.75..573.96`） | **`−184.63`** |
+| `qml-first-model` | `816.44`（`810.71..830.66`） | **`636.26`**（`608.21..650.58`） | **`−180.18`** |
+| `first-frame`（进程内主窗口首帧） | `824.77`（`818.88..840.09`） | **`644.47`**（`615.81..658.43`） | **`−180.30`**（配对中位 **`−175.96`**，`−208.96..−168.13`） |
+| `ext first-frame`（spawn → 主窗口首帧） | `851.69`（`845.83..865.79`） | **`674.37`**（`642.08..764.90`） | **`−177.32`**（配对中位 **`−175.50`**，`−209.15..−95.22`） |
 
-> 注：Pair 5 `NEW` 出现一次短时调度抖动（`ext shell-frame` `179.31 ms`，进程内 `52.70 ms`），
-> 因此 `ext first-frame` 配对区间上限为 `−5.74 ms`，进程内 `first-frame` 配对区间稳定为 `−194.26..−105.66 ms`。
+> 注：Pair 7 `NEW` 出现一次短时调度抖动（`ext shell-frame` `193.30 ms`，进程内 `71.15 ms`），
+> 因此 `ext first-frame` 配对区间上限为 `−95.22 ms`，进程内 `first-frame` 配对区间稳定为 `−208.96..−168.13 ms`。
 
 **D3D11 预热单项隔离（3 组交替，保持 Win32 占位窗开启）**：
 
 | 指标（ms，中位数与区间） | `DAE_D3D11_PREWARM=0` | 默认（持活预热） | 差值 |
 |---|---:|---:|---:|
-| `shell-frame` | `50.72`（`49.95..61.70`） | `50.97`（`50.75..51.15`） | `+0.25` |
-| `qml-loaded` | `877.88`（`867.85..881.76`） | `711.28`（`700.89..719.12`） | **`−166.60`** |
-| `qml-first-model` | `1114.55`（`1113.70..1171.43`） | `803.04`（`798.29..823.24`） | **`−311.51`** |
-| `first-frame` | `1126.97`（`1126.65..1187.21`） | **`819.16`**（`811.77..839.29`） | **`−307.81`**（配对中位 **`−315.20`**，`−347.92..−307.49`） |
-| `ext first-frame` | `1154.75`（`1153.32..1213.58`） | **`845.91`**（`838.26..864.72`） | **`−308.84`** |
+| `shell-frame` | `79.90`（`75.26..84.71`） | `75.77`（`74.67..79.33`） | `−4.13` |
+| `qml-loaded` | `691.67`（`669.33..699.66`） | `566.52`（`564.53..568.86`） | **`−125.15`** |
+| `qml-first-model` | `925.28`（`900.18..926.33`） | `644.68`（`636.28..649.25`） | **`−280.60`** |
+| `first-frame` | `933.24`（`908.06..934.12`） | **`652.31`**（`644.36..656.92`） | **`−280.93`**（配对中位 **`−280.93`**，`−289.76..−251.14`） |
+| `ext first-frame` | `960.24`（`935.15..963.28`） | **`677.92`**（`670.46..682.70`） | **`−282.32`** |
+
+**同批次 `SF1`（默认后台 Win32 占位窗）vs `SF0`（`DAE_SHELL_FIRST=0`）交替对比（7 组配对）**：
+
+修正了先前跨时段单次测量误判的“关闭占位窗快 `~250 ms`”现象。同批次 7 组交替测量（14 次均 `clip=0`、
+零 `BorrowMutError` / 零崩溃）显示两者主窗口 `first-frame` 几乎完全一致：
+
+| 指标（ms，中位数与区间） | `SF1`（默认） | `SF0`（`DAE_SHELL_FIRST=0`） | 差值（`SF1 − SF0`） |
+|---|---:|---:|---:|
+| `shell-frame` | **`74.30`**（`69.66..77.34`） | — | — |
+| `ext shell-frame` | **`101.42`**（`95.21..199.22`） | — | — |
+| `font-warm begin..end` | `66.63..463.67` | `61.93..438.98` | `+4.70 / +24.69` |
+| `d3d11-prewarm begin..end` | `42.38..274.65` | `41.60..267.20` | `+0.78 / +7.45` |
+| `qml-root-completed` | `517.12`（`503.26..526.08`） | `491.29`（`479.77..522.58`） | `+25.83` |
+| `qml-loaded` | `573.80`（`556.32..578.13`） | `556.64`（`546.36..590.66`） | `+17.16` |
+| `qml-first-model` | `644.41`（`630.86..651.72`） | `561.69`（`551.19..595.32`） | `+82.72` |
+| `first-frame` | **`652.16`**（`638.70..659.51`） | **`653.38`**（`640.19..718.43`） | **`−1.22`**（配对中位 **`+1.89`**，`−68.35..+15.78`） |
+| `ext first-frame` | **`682.22`**（`664.57..781.49`） | **`679.44`**（`666.04..743.42`） | **`+2.78`**（配对中位 **`+2.78`**，`−65.46..+105.84`） |
+
+结论：保持默认 `shellFirst=true` 可以在**不损失主窗口首帧耗时**（配对差 `+1.89 ms`，属于噪声区间）的前提下，
+把用户可见首像素提前到 **`~74 ms`**（外部 `~101 ms`）。
 
 **附加单次观测**：
 
-- 无参数启动（总览着陆页，默认）：`shell-frame` `50.07 ms`（`ext` `76.06 ms`），
-  `first-frame` `829.60 ms`（`ext` `855.64 ms`），`clip=0`。
-- `DAE_SHELL_FIRST=0`（开启 D3D11 预热，无占位窗）：`first-frame` `638.18 ms`
-  （`ext` `664.91 ms`），`font-warm` `62.36..433.58 ms`，`d3d11-prewarm` `42.61..258.71 ms`，
-  `clip=0`。说明若后续愿意权衡“首像素时间 vs 真实窗口首帧时间”，关闭占位窗可进一步缩短
-  主窗口首次到达耗时；当前保持默认 `shellFirst=true` 以优先保障 ~53 ms 首像素反馈。
+- 无参数启动（总览着陆页，默认）：`shell-frame` `69.88 ms`（`ext` `100.92 ms`），
+  `first-frame` `638.79 ms`（`ext` `669.84 ms`），`clip=0`。
 
 ### 验证项
 
 - `cargo test -p dae-qt --lib`（将 `LOCALAPPDATA` 指向可写临时目录）：**327 passed，0 failed，7 ignored**。
-- `DAE_QML_LINT=1 DAE_QML_TYPEC=1 DAE_QML_AOT=1 cargo build --release -p dae-app`：通过（`6m30s`，
-  零 `qmllint`/`qmltc`/`qmlcachegen` 错误与新增告警，`target/release/dae.exe` `137,503,232` B）。
-- `dumpbin /dependents` 与 `/imports`（在 `apps/dae/build.rs` 修改后的上一版 release 产物上验证）：
+- `DAE_QML_LINT=1 DAE_QML_TYPEC=1 DAE_QML_AOT=1 cargo build --release -p dae-app`：通过（`5m53s`，
+  零 `qmllint`/`qmltc`/`qmlcachegen` 错误与新增告警，`target/release/dae.exe` `137,504,256` B）。
+- `dumpbin /dependents` 与 `/imports`（在 `apps/dae/build.rs` 修改后的 release 产物上验证）：
   6 个 DLL 均已进入延迟加载表，`dbghelp.dll` 保持急切加载。
 - `QT_QPA_PLATFORM=offscreen DAE_SHELL_FIRST=0 QV4_FAIL_ON_INVALID_AOT=1 DAE_STARTUP_PERF=1 target\release\dae.exe K:\code\dae`：
-  完整到达 `first-frame`（`451.55 ms`），零 `AOT lookup signatures validation failed` 与剪贴板告警。
+  完整到达 `first-frame`（`403.60 ms`），零 `AOT lookup signatures validation failed` 与剪贴板告警。
 - `scripts/a11y-audit.mjs`：因沙盒内 `AppData\Local\vite-plus\bin\{node,bun}.exe` 访问受拒，未能执行（本次改动未新增或调整可访问 UI 元素）。
 
 

@@ -253,6 +253,7 @@ fn main() {
     }
 
     app.run();
+    dae_qt::window::hide_placeholder();
     dae_qt::window::release_d3d11_prewarm();
     dae_qt::window::flush_app_icon();
 }

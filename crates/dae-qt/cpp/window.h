@@ -60,10 +60,12 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include <QCoreApplication>
@@ -284,25 +286,18 @@ inline void dae_qt_release_d3d11_prewarm()
         dev->Release();
 }
 
-inline HWND& dae_qt_win32_placeholder_hwnd()
+constexpr UINT kDaePlaceholderCloseMsg = WM_APP + 1;
+
+inline std::atomic<bool>& dae_qt_win32_placeholder_active()
 {
-    static HWND hwnd = nullptr;
+    static std::atomic<bool> active{ false };
+    return active;
+}
+
+inline std::atomic<HWND>& dae_qt_win32_placeholder_hwnd()
+{
+    static std::atomic<HWND> hwnd{ nullptr };
     return hwnd;
-}
-
-inline HBRUSH& dae_qt_win32_placeholder_brush()
-{
-    static HBRUSH brush = nullptr;
-    return brush;
-}
-
-inline void dae_qt_delete_win32_placeholder_brush()
-{
-    HBRUSH& brush = dae_qt_win32_placeholder_brush();
-    if (brush) {
-        DeleteObject(brush);
-        brush = nullptr;
-    }
 }
 
 inline void set_window_icon(HWND hwnd, bool dark);
@@ -313,7 +308,7 @@ inline LRESULT CALLBACK dae_qt_placeholder_wndproc(
 {
     switch (msg) {
     case WM_ERASEBKGND:
-        if (HBRUSH brush = dae_qt_win32_placeholder_brush()) {
+        if (HBRUSH brush = reinterpret_cast<HBRUSH>(GetWindowLongPtrW(hwnd, GWLP_USERDATA))) {
             RECT rect{};
             GetClientRect(hwnd, &rect);
             FillRect(reinterpret_cast<HDC>(wParam), &rect, brush);
@@ -323,16 +318,27 @@ inline LRESULT CALLBACK dae_qt_placeholder_wndproc(
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         HDC hdc = BeginPaint(hwnd, &ps);
-        if (HBRUSH brush = dae_qt_win32_placeholder_brush())
+        if (HBRUSH brush = reinterpret_cast<HBRUSH>(GetWindowLongPtrW(hwnd, GWLP_USERDATA)))
             FillRect(hdc, &ps.rcPaint, brush);
         EndPaint(hwnd, &ps);
         return 0;
     }
-    case WM_CLOSE:
-        dae_qt_win32_placeholder_hwnd() = nullptr;
+    case kDaePlaceholderCloseMsg:
         DestroyWindow(hwnd);
-        dae_qt_delete_win32_placeholder_brush();
-        QCoreApplication::quit();
+        return 0;
+    case WM_CLOSE:
+        dae_qt_win32_placeholder_active().store(false, std::memory_order_release);
+        dae_qt_win32_placeholder_hwnd().store(nullptr, std::memory_order_release);
+        DestroyWindow(hwnd);
+        if (QCoreApplication* app = QCoreApplication::instance())
+            QMetaObject::invokeMethod(app, &QCoreApplication::quit, Qt::QueuedConnection);
+        return 0;
+    case WM_NCDESTROY:
+        if (HBRUSH brush = reinterpret_cast<HBRUSH>(GetWindowLongPtrW(hwnd, GWLP_USERDATA))) {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            DeleteObject(brush);
+        }
+        PostQuitMessage(0);
         return 0;
     default:
         break;
@@ -342,83 +348,103 @@ inline LRESULT CALLBACK dae_qt_placeholder_wndproc(
 
 inline bool dae_qt_show_win32_placeholder(bool dark)
 {
-    if (dae_qt_win32_placeholder_hwnd())
+    bool expected = false;
+    if (!dae_qt_win32_placeholder_active().compare_exchange_strong(
+            expected, true, std::memory_order_acq_rel)) {
         return true;
-
-    HINSTANCE hInst = GetModuleHandleW(nullptr);
-    static const wchar_t* const kClassName = L"DaeStartupPlaceholder";
-    static std::once_flag class_once;
-    static bool class_ok = false;
-    std::call_once(class_once, [hInst] {
-        WNDCLASSW wc{};
-        wc.lpfnWndProc = dae_qt_placeholder_wndproc;
-        wc.hInstance = hInst;
-        wc.lpszClassName = kClassName;
-        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-        class_ok = (RegisterClassW(&wc) != 0)
-            || (GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
-    });
-    if (!class_ok)
-        return false;
-
-    const COLORREF bg = dark ? RGB(0x1f, 0x20, 0x20) : RGB(0xff, 0xff, 0xff);
-    dae_qt_delete_win32_placeholder_brush();
-    dae_qt_win32_placeholder_brush() = CreateSolidBrush(bg);
+    }
 
     qreal dpr = 1.0;
     if (QScreen* screen = QGuiApplication::primaryScreen())
         dpr = qMax<qreal>(1.0, screen->devicePixelRatio());
 
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    HMONITOR monitor = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
-    int work_left = 0;
-    int work_top = 0;
-    int work_w = qRound(1180.0 * dpr);
-    int work_h = qRound(780.0 * dpr);
-    if (monitor && GetMonitorInfoW(monitor, &mi)) {
-        work_left = mi.rcWork.left;
-        work_top = mi.rcWork.top;
-        work_w = mi.rcWork.right - mi.rcWork.left;
-        work_h = mi.rcWork.bottom - mi.rcWork.top;
-    }
+    // Run the Win32 placeholder on a dedicated lightweight thread so
+    // `CreateWindowExW` / DWM / `UpdateWindow` do not delay `dae_qt::init()`,
+    // `apply_fonts()`, or `font-warm` on the GUI thread.
+    std::thread([dark, dpr] {
+        HINSTANCE hInst = GetModuleHandleW(nullptr);
+        static const wchar_t* const kClassName = L"DaeStartupPlaceholder";
+        static std::once_flag class_once;
+        static bool class_ok = false;
+        std::call_once(class_once, [hInst] {
+            WNDCLASSW wc{};
+            wc.lpfnWndProc = dae_qt_placeholder_wndproc;
+            wc.hInstance = hInst;
+            wc.lpszClassName = kClassName;
+            wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+            class_ok = (RegisterClassW(&wc) != 0)
+                || (GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
+        });
+        if (!class_ok || !dae_qt_win32_placeholder_active().load(std::memory_order_acquire))
+            return;
 
-    const int w = qMin(qRound(1180.0 * dpr), work_w);
-    const int h = qMin(qRound(780.0 * dpr), work_h);
-    const int x = work_left + (work_w - w) / 2;
-    const int y = work_top + (work_h - h) / 2;
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        HMONITOR monitor = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+        int work_left = 0;
+        int work_top = 0;
+        int work_w = qRound(1180.0 * dpr);
+        int work_h = qRound(780.0 * dpr);
+        if (monitor && GetMonitorInfoW(monitor, &mi)) {
+            work_left = mi.rcWork.left;
+            work_top = mi.rcWork.top;
+            work_w = mi.rcWork.right - mi.rcWork.left;
+            work_h = mi.rcWork.bottom - mi.rcWork.top;
+        }
 
-    HWND hwnd = CreateWindowExW(
-        0,
-        kClassName,
-        L"dae",
-        WS_POPUP | WS_CLIPCHILDREN,
-        x,
-        y,
-        w,
-        h,
-        nullptr,
-        nullptr,
-        hInst,
-        nullptr);
-    if (!hwnd) {
-        dae_qt_delete_win32_placeholder_brush();
-        return false;
-    }
+        const int w = qMin(qRound(1180.0 * dpr), work_w);
+        const int h = qMin(qRound(780.0 * dpr), work_h);
+        const int x = work_left + (work_w - w) / 2;
+        const int y = work_top + (work_h - h) / 2;
 
-    const BOOL dwm_dark = dark ? TRUE : FALSE;
-    constexpr DWORD kDarkAttr = 20;
-    constexpr DWORD kCornerAttr = 33;
-    constexpr int kRoundCorner = 2;
-    DwmSetWindowAttribute(hwnd, kDarkAttr, &dwm_dark, sizeof(dwm_dark));
-    DwmSetWindowAttribute(hwnd, kCornerAttr, &kRoundCorner, sizeof(kRoundCorner));
-    set_transitions(hwnd, TRUE);
-    set_window_icon(hwnd, dark);
+        HWND hwnd = CreateWindowExW(
+            0,
+            kClassName,
+            L"dae",
+            WS_POPUP | WS_CLIPCHILDREN,
+            x,
+            y,
+            w,
+            h,
+            nullptr,
+            nullptr,
+            hInst,
+            nullptr);
+        if (!hwnd)
+            return;
 
-    dae_qt_win32_placeholder_hwnd() = hwnd;
-    ShowWindow(hwnd, SW_SHOWNORMAL);
-    UpdateWindow(hwnd);
-    dae_qt_startup_mark(QStringLiteral("shell-frame"));
+        const COLORREF bg = dark ? RGB(0x1f, 0x20, 0x20) : RGB(0xff, 0xff, 0xff);
+        if (HBRUSH brush = CreateSolidBrush(bg))
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(brush));
+
+        const BOOL dwm_dark = dark ? TRUE : FALSE;
+        constexpr DWORD kDarkAttr = 20;
+        constexpr DWORD kCornerAttr = 33;
+        constexpr int kRoundCorner = 2;
+        DwmSetWindowAttribute(hwnd, kDarkAttr, &dwm_dark, sizeof(dwm_dark));
+        DwmSetWindowAttribute(hwnd, kCornerAttr, &kRoundCorner, sizeof(kRoundCorner));
+        set_transitions(hwnd, TRUE);
+        set_window_icon(hwnd, dark);
+
+        dae_qt_win32_placeholder_hwnd().store(hwnd, std::memory_order_release);
+        if (!dae_qt_win32_placeholder_active().load(std::memory_order_acquire)) {
+            if (HWND current = dae_qt_win32_placeholder_hwnd().exchange(
+                    nullptr, std::memory_order_acq_rel)) {
+                DestroyWindow(current);
+            }
+            return;
+        }
+
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        UpdateWindow(hwnd);
+        dae_qt_startup_mark(QStringLiteral("shell-frame"));
+
+        MSG msg{};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }).detach();
     return true;
 }
 #else
@@ -485,10 +511,10 @@ inline void dae_qt_show_placeholder(bool system_titlebar, bool dark)
 inline void dae_qt_hide_placeholder()
 {
 #if defined(Q_OS_WIN)
-    if (HWND hwnd = dae_qt_win32_placeholder_hwnd()) {
-        dae_qt_win32_placeholder_hwnd() = nullptr;
-        DestroyWindow(hwnd);
-        dae_qt_delete_win32_placeholder_brush();
+    dae_qt_win32_placeholder_active().store(false, std::memory_order_release);
+    if (HWND hwnd = dae_qt_win32_placeholder_hwnd().exchange(
+            nullptr, std::memory_order_acq_rel)) {
+        PostMessageW(hwnd, kDaePlaceholderCloseMsg, 0, 0);
     }
 #endif
     QQuickWindow* window = dae_qt_placeholder();
@@ -587,10 +613,10 @@ inline void dae_qt_load_after_shell(std::size_t enginePtr, const QString& url)
         dae_qt_startup_mark("qml-loaded");
     };
 #if defined(Q_OS_WIN)
-    if (dae_qt_win32_placeholder_hwnd() != nullptr) {
-        // The pure Win32 placeholder has already painted synchronously, so
-        // start loading on the first tick of the event loop without waiting
-        // for a QQuickWindow::frameSwapped.
+    if (dae_qt_win32_placeholder_active().load(std::memory_order_acquire)) {
+        // The pure Win32 placeholder runs on its own thread, so start loading
+        // on the first tick of the event loop without waiting for it or for a
+        // QQuickWindow::frameSwapped.
         QMetaObject::invokeMethod(engine, [load] { load(); }, Qt::QueuedConnection);
         return;
     }
