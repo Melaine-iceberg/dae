@@ -6,12 +6,16 @@ use dae_core::error::FileSystemError;
 use dae_core::fs::clipboard::{ClipboardEffect, SystemClipboardFiles};
 #[cfg(not(target_os = "linux"))]
 use dae_core::fs::clipboard::clipboard_sequence as system_clipboard_sequence;
+#[cfg(not(target_os = "linux"))]
+use dae_core::fs::service;
 use dae_core::fs::vfs;
 use qtbridge::QmlObject;
 
 use super::Workspace;
 use super::ffi;
 use super::operations::*;
+#[cfg(not(target_os = "linux"))]
+use crate::runtime;
 
 /// The system clipboard's files (`None` when it holds no file list) and the
 /// change counter. Linux reads Qt's clipboard on this thread; the other
