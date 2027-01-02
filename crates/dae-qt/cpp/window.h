@@ -46,6 +46,7 @@
 #endif
 #include <windows.h>
 #include <windowsx.h>
+#include <d3d11.h>
 #include <dbt.h>
 #include <dwmapi.h>
 
@@ -62,6 +63,7 @@
 #include <cmath>
 #include <cstddef>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 #include <QCoreApplication>
@@ -173,10 +175,271 @@ inline QPointer<QQuickWindow>& dae_qt_placeholder()
 /// read. Platform-specific; the other platforms do nothing.
 inline void dae_qt_dress_placeholder(QWindow* window);
 
-inline void dae_qt_show_placeholder(bool system_titlebar)
+#if defined(Q_OS_WIN)
+struct D3d11PrewarmState
+{
+    std::mutex mu;
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* context = nullptr;
+    bool released = false;
+};
+
+inline D3d11PrewarmState& dae_qt_d3d11_prewarm_state()
+{
+    static D3d11PrewarmState state;
+    return state;
+}
+
+inline bool dae_qt_should_prewarm_d3d11()
+{
+    if (qEnvironmentVariable("DAE_D3D11_PREWARM").trimmed() == QLatin1String("0"))
+        return false;
+    if (!QGuiApplication::instance()
+        || QGuiApplication::platformName() != QLatin1String("windows"))
+        return false;
+    if (qEnvironmentVariable("QT_QUICK_BACKEND").trimmed().toLower()
+        == QLatin1String("software"))
+        return false;
+    const QByteArray rhi = qgetenv("QSG_RHI_BACKEND").trimmed().toLower();
+    if (!rhi.isEmpty() && rhi != "d3d11")
+        return false;
+    return true;
+}
+
+inline void dae_qt_prewarm_d3d11_sync()
+{
+    dae_qt_startup_mark(QStringLiteral("d3d11-prewarm begin"));
+    HMODULE mod = LoadLibraryW(L"d3d11.dll");
+    if (!mod) {
+        dae_qt_startup_mark(QStringLiteral("d3d11-prewarm end"));
+        return;
+    }
+    auto create_device = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(
+        GetProcAddress(mod, "D3D11CreateDevice"));
+    if (!create_device) {
+        FreeLibrary(mod);
+        dae_qt_startup_mark(QStringLiteral("d3d11-prewarm end"));
+        return;
+    }
+
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    D3D_FEATURE_LEVEL feature_level = D3D_FEATURE_LEVEL_11_0;
+    const HRESULT hr = create_device(
+        nullptr,
+        D3D_DRIVER_TYPE_HARDWARE,
+        nullptr,
+        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+        nullptr,
+        0,
+        D3D11_SDK_VERSION,
+        &dev,
+        &feature_level,
+        &ctx);
+    if (FAILED(hr) || !dev) {
+        if (ctx)
+            ctx->Release();
+        if (dev)
+            dev->Release();
+        FreeLibrary(mod);
+        dae_qt_startup_mark(QStringLiteral("d3d11-prewarm end"));
+        return;
+    }
+
+    bool release_immediately = false;
+    {
+        auto& state = dae_qt_d3d11_prewarm_state();
+        std::lock_guard<std::mutex> lock(state.mu);
+        if (state.released) {
+            release_immediately = true;
+        } else {
+            state.device = dev;
+            state.context = ctx;
+        }
+    }
+    if (release_immediately) {
+        if (ctx)
+            ctx->Release();
+        dev->Release();
+    }
+    dae_qt_startup_mark(QStringLiteral("d3d11-prewarm end"));
+}
+
+inline void dae_qt_release_d3d11_prewarm()
+{
+    ID3D11Device* dev = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    {
+        auto& state = dae_qt_d3d11_prewarm_state();
+        std::lock_guard<std::mutex> lock(state.mu);
+        state.released = true;
+        dev = state.device;
+        ctx = state.context;
+        state.device = nullptr;
+        state.context = nullptr;
+    }
+    if (ctx)
+        ctx->Release();
+    if (dev)
+        dev->Release();
+}
+
+inline HWND& dae_qt_win32_placeholder_hwnd()
+{
+    static HWND hwnd = nullptr;
+    return hwnd;
+}
+
+inline HBRUSH& dae_qt_win32_placeholder_brush()
+{
+    static HBRUSH brush = nullptr;
+    return brush;
+}
+
+inline void dae_qt_delete_win32_placeholder_brush()
+{
+    HBRUSH& brush = dae_qt_win32_placeholder_brush();
+    if (brush) {
+        DeleteObject(brush);
+        brush = nullptr;
+    }
+}
+
+inline void set_window_icon(HWND hwnd, bool dark);
+inline void set_transitions(HWND hwnd, BOOL disabled);
+
+inline LRESULT CALLBACK dae_qt_placeholder_wndproc(
+    HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    switch (msg) {
+    case WM_ERASEBKGND:
+        if (HBRUSH brush = dae_qt_win32_placeholder_brush()) {
+            RECT rect{};
+            GetClientRect(hwnd, &rect);
+            FillRect(reinterpret_cast<HDC>(wParam), &rect, brush);
+            return 1;
+        }
+        break;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        if (HBRUSH brush = dae_qt_win32_placeholder_brush())
+            FillRect(hdc, &ps.rcPaint, brush);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_CLOSE:
+        dae_qt_win32_placeholder_hwnd() = nullptr;
+        DestroyWindow(hwnd);
+        dae_qt_delete_win32_placeholder_brush();
+        QCoreApplication::quit();
+        return 0;
+    default:
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+inline bool dae_qt_show_win32_placeholder(bool dark)
+{
+    if (dae_qt_win32_placeholder_hwnd())
+        return true;
+
+    HINSTANCE hInst = GetModuleHandleW(nullptr);
+    static const wchar_t* const kClassName = L"DaeStartupPlaceholder";
+    static std::once_flag class_once;
+    static bool class_ok = false;
+    std::call_once(class_once, [hInst] {
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = dae_qt_placeholder_wndproc;
+        wc.hInstance = hInst;
+        wc.lpszClassName = kClassName;
+        wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
+        class_ok = (RegisterClassW(&wc) != 0)
+            || (GetLastError() == ERROR_CLASS_ALREADY_EXISTS);
+    });
+    if (!class_ok)
+        return false;
+
+    const COLORREF bg = dark ? RGB(0x1f, 0x20, 0x20) : RGB(0xff, 0xff, 0xff);
+    dae_qt_delete_win32_placeholder_brush();
+    dae_qt_win32_placeholder_brush() = CreateSolidBrush(bg);
+
+    qreal dpr = 1.0;
+    if (QScreen* screen = QGuiApplication::primaryScreen())
+        dpr = qMax<qreal>(1.0, screen->devicePixelRatio());
+
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    HMONITOR monitor = MonitorFromPoint(POINT{ 0, 0 }, MONITOR_DEFAULTTOPRIMARY);
+    int work_left = 0;
+    int work_top = 0;
+    int work_w = qRound(1180.0 * dpr);
+    int work_h = qRound(780.0 * dpr);
+    if (monitor && GetMonitorInfoW(monitor, &mi)) {
+        work_left = mi.rcWork.left;
+        work_top = mi.rcWork.top;
+        work_w = mi.rcWork.right - mi.rcWork.left;
+        work_h = mi.rcWork.bottom - mi.rcWork.top;
+    }
+
+    const int w = qMin(qRound(1180.0 * dpr), work_w);
+    const int h = qMin(qRound(780.0 * dpr), work_h);
+    const int x = work_left + (work_w - w) / 2;
+    const int y = work_top + (work_h - h) / 2;
+
+    HWND hwnd = CreateWindowExW(
+        0,
+        kClassName,
+        L"dae",
+        WS_POPUP | WS_CLIPCHILDREN,
+        x,
+        y,
+        w,
+        h,
+        nullptr,
+        nullptr,
+        hInst,
+        nullptr);
+    if (!hwnd) {
+        dae_qt_delete_win32_placeholder_brush();
+        return false;
+    }
+
+    const BOOL dwm_dark = dark ? TRUE : FALSE;
+    constexpr DWORD kDarkAttr = 20;
+    constexpr DWORD kCornerAttr = 33;
+    constexpr int kRoundCorner = 2;
+    DwmSetWindowAttribute(hwnd, kDarkAttr, &dwm_dark, sizeof(dwm_dark));
+    DwmSetWindowAttribute(hwnd, kCornerAttr, &kRoundCorner, sizeof(kRoundCorner));
+    set_transitions(hwnd, TRUE);
+    set_window_icon(hwnd, dark);
+
+    dae_qt_win32_placeholder_hwnd() = hwnd;
+    ShowWindow(hwnd, SW_SHOWNORMAL);
+    UpdateWindow(hwnd);
+    dae_qt_startup_mark(QStringLiteral("shell-frame"));
+    return true;
+}
+#else
+inline bool dae_qt_should_prewarm_d3d11() { return false; }
+inline void dae_qt_prewarm_d3d11_sync() {}
+inline void dae_qt_release_d3d11_prewarm() {}
+#endif
+
+inline void dae_qt_show_placeholder(bool system_titlebar, bool dark)
 {
     if (dae_qt_placeholder())
         return;
+
+#if defined(Q_OS_WIN)
+    if (qEnvironmentVariable("DAE_WIN32_PLACEHOLDER").trimmed() != QLatin1String("0")
+        && QGuiApplication::instance()
+        && QGuiApplication::platformName() == QLatin1String("windows")) {
+        if (dae_qt_show_win32_placeholder(dark))
+            return;
+    }
+#endif
 
     auto* window = new QQuickWindow();
     // Same geometry the QML window starts with, so the real window replaces it
@@ -191,11 +454,9 @@ inline void dae_qt_show_placeholder(bool system_titlebar)
     window->setFlags(Qt::Window | Qt::FramelessWindowHint);
 #endif
     window->setTitle(QStringLiteral("dae"));
-    // Not `palette()`: the shell paints its own theme tokens and leaves the
-    // palette alone, so a dark-mode launch would flash a light rectangle.
-    window->setColor(QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark
-                         ? QColor(0x1d, 0x1d, 0x1d)
-                         : QColor(0xf7, 0xf7, 0xf7));
+    // Matches `Theme.surface` using the persisted theme preference so a fixed
+    // light/dark launch never flashes the opposite colour.
+    window->setColor(dark ? QColor(0x1f, 0x20, 0x20) : QColor(0xff, 0xff, 0xff));
     const QRect area = QGuiApplication::primaryScreen()->availableGeometry();
     const QSize size(qMin(1180, area.width()), qMin(780, area.height()));
     window->resize(size);
@@ -223,6 +484,13 @@ inline void dae_qt_show_placeholder(bool system_titlebar)
 /// Drops the stand-in. Safe to call when `DAE_SHELL_FIRST` never ran.
 inline void dae_qt_hide_placeholder()
 {
+#if defined(Q_OS_WIN)
+    if (HWND hwnd = dae_qt_win32_placeholder_hwnd()) {
+        dae_qt_win32_placeholder_hwnd() = nullptr;
+        DestroyWindow(hwnd);
+        dae_qt_delete_win32_placeholder_brush();
+    }
+#endif
     QQuickWindow* window = dae_qt_placeholder();
     if (!window)
         return;
@@ -318,6 +586,15 @@ inline void dae_qt_load_after_shell(std::size_t enginePtr, const QString& url)
         engine->load(source);
         dae_qt_startup_mark("qml-loaded");
     };
+#if defined(Q_OS_WIN)
+    if (dae_qt_win32_placeholder_hwnd() != nullptr) {
+        // The pure Win32 placeholder has already painted synchronously, so
+        // start loading on the first tick of the event loop without waiting
+        // for a QQuickWindow::frameSwapped.
+        QMetaObject::invokeMethod(engine, [load] { load(); }, Qt::QueuedConnection);
+        return;
+    }
+#endif
     QQuickWindow* shell = dae_qt_placeholder();
     if (!shell) {
         load();
@@ -1957,8 +2234,11 @@ inline void dae_qt_apply_app_icon(bool dark)
     }
 }
 
-/// Sets the process-wide application identity and window icon before any
-/// window is created.
+/// Sets the process-wide application identity before any window is created.
+///
+/// The Rust caller (`window::apply_app_identity`) invokes `apply_app_icon`
+/// immediately afterwards so the embedded icon set is built once rather than
+/// twice.
 ///
 /// Linux relies on this in two places: X11 reads `_NET_WM_ICON` from the
 /// window icon (`QGuiApplication::windowIcon()`), and Wayland matches the
@@ -1973,10 +2253,6 @@ inline void dae_qt_apply_app_identity()
     QCoreApplication::setApplicationName(QStringLiteral("dae"));
     QGuiApplication::setApplicationDisplayName(QStringLiteral("dae"));
     QGuiApplication::setDesktopFileName(QStringLiteral("dae"));
-
-    const bool dark =
-        QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Dark;
-    dae_qt_apply_app_icon(dark);
 }
 
 enum class TextRenderMode {
@@ -2259,12 +2535,13 @@ inline void dae_qt_set_ui_font(const QString& custom)
 /// `dae_qt_warm_font_database` pays that on a worker while the engine loads.
 /// `addApplicationFont` returns the families it registered, which is enough to
 /// build the list below; a name Qt cannot resolve falls through the list.
-inline void dae_qt_apply_fonts()
+inline void dae_qt_apply_fonts(const QString& custom)
 {
+    // Symbols Nerd Font Mono (2.6 MB) is only used by the lazy TerminalItem,
+    // which registers it on first open instead of delaying cold startup.
     static const char* faces[] = {
         ":/fonts/GoogleSansFlex.ttf",
         ":/fonts/GoogleSansCodeVF.ttf",
-        ":/fonts/SymbolsNerdFontMono-Regular.ttf",
     };
 
     QStringList uiFamilies;
@@ -2275,10 +2552,8 @@ inline void dae_qt_apply_fonts()
             qWarning("dae: bundled font not loaded: %s", qUtf8Printable(path));
             continue;
         }
-        // Only the UI face feeds the application font. Registering the other
-        // two is still the point of the loop: it is what puts Google Sans Code
-        // and the icon face in front of QML and of the terminal's own fallback
-        // scan.
+        // Only the UI face feeds the application font. Registering Google Sans
+        // Code puts it in front of QML and the terminal's fallback scan.
         if (!path.contains(QLatin1String("GoogleSansFlex")))
             continue;
         // Qt registers this file as one family, "Google Sans Flex", with the
@@ -2311,19 +2586,16 @@ inline void dae_qt_apply_fonts()
     if (uiFamilies.removeAll(QStringLiteral("Google Sans Flex")) > 0)
         uiFamilies.prepend(QStringLiteral("Google Sans Flex"));
     dae_qt_bundled_ui_families() = uiFamilies;
-    dae_qt_set_ui_font(QString());
+    dae_qt_set_ui_font(custom);
 }
 
-/// Populates the font database on a worker thread. Qt documents every
-/// `QFontDatabase` function as thread-safe. Used by the startup A/B: the main
-/// thread can build the engine while this pays the first-query cost.
+/// Populates the font database and CJK fallback face on a worker thread.
+/// Qt documents every `QFontDatabase` function as thread-safe.
 ///
-/// Windows pays DirectWrite's whole database here (200–300 ms) and the sample
-/// below builds the CJK fallback face that the first Chinese string would
-/// otherwise build inside `engine.load` (a single ~232 ms text item,
-/// docs/qml-aot.md §19); the two sizes are the ones the first screen's text
-/// uses (`Theme.typeMicro` 11, `Theme.typeCaption` 12). Paired A/B on Windows:
-/// first-frame 1247 → 1127 ms.
+/// Skipping `QFontDatabase::families()` and going straight to `QFontMetricsF`
+/// builds the DirectWrite database and fallback face in one pass (~35 ms faster
+/// in micro-probe). A single size (12 px) is enough because faces are built per
+/// family, not per pixel size (`docs/qml-aot.md` §20.1).
 ///
 /// Linux deliberately has no warm: Fontconfig's scan is ~5 ms on a real
 /// machine and Qt keeps the font-engine/face cache per thread, so a worker's
@@ -2333,19 +2605,13 @@ inline void dae_qt_apply_fonts()
 inline void dae_qt_warm_font_database()
 {
 #if defined(Q_OS_WIN)
-    dae_qt_startup_mark("font-db warm begin");
-    QFontDatabase::families();
-    dae_qt_startup_mark("font-db warm end");
-    dae_qt_startup_mark("cjk-warm begin");
-    const QString sample = QStringLiteral("没有排队中的传输 查找项目 名称 大小 修改日期");
-    const QFont base = QGuiApplication::font();
-    for (int pixel : {11, 12}) {
-        QFont font = base;
-        font.setPixelSize(pixel);
-        QFontMetricsF metrics(font);
-        (void)metrics.horizontalAdvance(sample);
-    }
-    dae_qt_startup_mark("cjk-warm end");
+    dae_qt_startup_mark("font-warm begin");
+    const QString sample = QStringLiteral("A 没有排队中的传输 查找项目 名称 大小 修改日期");
+    QFont font = QGuiApplication::font();
+    font.setPixelSize(12);
+    QFontMetricsF metrics(font);
+    (void)metrics.horizontalAdvance(sample);
+    dae_qt_startup_mark("font-warm end");
 #endif
 }
 
@@ -2690,6 +2956,12 @@ inline rust::String dae_qt_caption_icon_family_rs()
 {
     const QByteArray utf8 = dae_qt_caption_icon_family().toUtf8();
     return rust::String(utf8.constData(), static_cast<std::size_t>(utf8.size()));
+}
+
+inline void dae_qt_apply_fonts_rs(rust::Str custom)
+{
+    dae_qt_apply_fonts(
+        QString::fromUtf8(custom.data(), static_cast<qsizetype>(custom.size())));
 }
 
 inline void dae_qt_set_ui_font_rs(rust::Str family)

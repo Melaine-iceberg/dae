@@ -172,49 +172,59 @@ fn main() {
 
     // A later launch must not create a second shell. The owner receives the
     // command line over a local socket; this process exits before any window
-    // exists. Claiming also registers `dae://` for this user.
+    // exists. `dae://` registration runs after the first frame.
     if !dae_qt::activation::claim() {
         return;
     }
     dae_qt::window::startup_mark("claim");
 
-    // The alpha buffer is chosen before the engine creates the first window;
-    // DwmEnableBlurBehindWindow then composites the backdrop behind it.
-    dae_qt::init();
-    dae_qt::window::startup_mark("qt-init");
-
-    // The first font-database query builds the whole Windows database
-    // (200–300 ms), and `apply_system_font` no longer queries. Qt documents
-    // `QFontDatabase` as thread-safe, so pay it on a worker while the main
-    // thread builds the stand-in window and the QML tree. Started *after*
-    // `init` on purpose: `addApplicationFont` takes the same database lock, so
-    // spawning it earlier made the main thread wait for the warm instead of
-    // overlapping with it (measured: +206 ms on the first bundled face).
-    //
-    // Linux is excluded on purpose: Fontconfig's scan is ~5 ms there and Qt's
-    // face cache is per thread, so warming on a worker does not reach the GUI
-    // thread. Paired A/B: first-frame 369.9 ms warm vs 371.8 ms without
-    // (`docs/decisions/linux-qt-startup.md`). `DAE_FONT_WARM=0` still skips
-    // the worker on Windows for the A/B.
+    dae_qt::init_settings();
+    let shell_first = dae_qt::appearance::stored_shell_first();
     #[cfg(windows)]
-    if std::env::var_os("DAE_FONT_WARM")
-        .is_none_or(|value| value != std::ffi::OsString::from("0"))
-    {
-        std::thread::spawn(dae_qt::window::warm_font_database);
-    }
+    let win32_placeholder_enabled = std::env::var_os("DAE_WIN32_PLACEHOLDER")
+        .map_or(true, |value| value != std::ffi::OsStr::new("0"));
 
-    // Put a solid, text-free window on screen before the QML tree is loaded.
-    // The tree's first synchronous CJK text layout is where the one-time font
-    // cost lands (`docs/qml-aot.md` §14/§15), and nothing can be painted before
-    // that layout returns — so the only way to show pixels earlier is to show a
-    // window that has no text to lay out. Measured (§16): first pixels
-    // 955 → 302 ms, the real window 955 → 846 ms.
+    // Put a solid, text-free window on screen before QML registration, font
+    // work, or engine loading. On Windows this is a pure Win32 window that
+    // paints synchronously (~30–50 ms) and lets D3D11 pre-warm in parallel while
+    // `dae_qt::init` and `engine.load` run.
     //
     // `settings.toml`'s `shellFirst` decides (default on); `DAE_SHELL_FIRST`
     // overrides it for measurement.
-    let shell_first = dae_qt::appearance::stored_shell_first();
+    #[cfg(windows)]
+    {
+        if shell_first && win32_placeholder_enabled {
+            dae_qt::window::show_placeholder(
+                false,
+                dae_qt::appearance::stored_placeholder_dark(),
+            );
+            dae_qt::window::startup_mark("shell");
+        }
+        dae_qt::window::spawn_d3d11_prewarm();
+    }
+
+    // The alpha buffer is chosen before the engine creates the first window;
+    // DwmEnableBlurBehindWindow then composites the backdrop behind it. On
+    // Windows, `dae_qt::init` also spawns the font-database warm worker right
+    // after `apply_fonts` so it overlaps with type registration and engine setup.
+    dae_qt::init();
+    dae_qt::window::startup_mark("qt-init");
+
+    #[cfg(windows)]
+    if shell_first && !win32_placeholder_enabled {
+        dae_qt::window::show_placeholder(
+            dae_qt::appearance::stored_system_titlebar(),
+            dae_qt::appearance::stored_placeholder_dark(),
+        );
+        dae_qt::window::startup_mark("shell");
+    }
+
+    #[cfg(not(windows))]
     if shell_first {
-        dae_qt::window::show_placeholder(dae_qt::appearance::stored_system_titlebar());
+        dae_qt::window::show_placeholder(
+            dae_qt::appearance::stored_system_titlebar(),
+            dae_qt::appearance::stored_placeholder_dark(),
+        );
         dae_qt::window::startup_mark("shell");
     }
 
@@ -233,8 +243,9 @@ fn main() {
     // well as the roots already there, which is what the deferred load needs.
     dae_qt::window::watch_first_frame(engine_ptr);
     if shell_first {
-        // The load runs from the event loop, once the stand-in window has a
-        // frame on screen; the C++ side marks `qml-loaded` then.
+        // The load runs from the event loop: immediately on the first tick when
+        // the Win32 placeholder is already painted, or after `frameSwapped` on
+        // the QQuickWindow stand-in path. C++ marks `qml-loaded` then.
         dae_qt::window::load_after_shell(engine_ptr, "qrc:/qt/qml/dae/qml/Main.qml");
     } else {
         app.load_qml_from_file("qrc:/qt/qml/dae/qml/Main.qml");
@@ -242,6 +253,7 @@ fn main() {
     }
 
     app.run();
+    dae_qt::window::release_d3d11_prewarm();
     dae_qt::window::flush_app_icon();
 }
 

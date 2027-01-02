@@ -156,6 +156,19 @@ pub fn stored_system_titlebar() -> bool {
     }
 }
 
+/// Whether the stand-in window should paint dark, matching the persisted theme
+/// preference (`settings.theme`) rather than only the OS colour scheme.
+pub fn stored_placeholder_dark() -> bool {
+    let theme = dae_core::settings::load_settings()
+        .map(|settings| settings.theme)
+        .unwrap_or_else(|_| "system".to_owned());
+    match theme.as_str() {
+        "dark" => true,
+        "light" => false,
+        _ => crate::config::system_dark(),
+    }
+}
+
 pub(crate) fn migrate_legacy() {
     let Some(legacy_path) = preferences_path() else {
         return;

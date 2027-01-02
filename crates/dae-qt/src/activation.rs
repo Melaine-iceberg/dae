@@ -123,26 +123,10 @@ pub fn claim() -> bool {
         return false;
     }
 
-    #[cfg(windows)]
-    if dae_core::package::is_packaged() {
-        // The package manifest declares `windows.protocol`, so Windows already
-        // routes `dae://` here and does it per application rather than per
-        // executable path. Writing the per-user command on top of that would
-        // pin the scheme to the versioned directory the package happens to be
-        // installed in, which the next update renames.
-        log::info!(
-            target: "dae::activation",
-            "dae:// is provided by the package manifest"
-        );
-    } else if let Err(error) = register_url_scheme() {
-        log::warn!(target: "dae::activation", "could not register dae:// URL scheme: {error}");
-    }
-
-    // The desktop-registration repairs run from [`after_first_frame`]: they
-    // read and write `mimeapps.list`, the generated `.desktop` entry and the
-    // icon theme, and on an unpackaged build that used to mean several
-    // `xdg-mime`/`update-desktop-database` subprocesses in front of the first
-    // frame. Nothing here needs the answer.
+    // URL scheme registration and desktop-registration repairs run from
+    // [`after_first_frame`]: writing four HKCU keys synchronously (or spawning
+    // `xdg-mime`/`update-desktop-database` on Linux) must not sit in front of
+    // the first frame. Nothing here needs the answer before the shell paints.
 
     // QGuiApplication has no menu bar; macOS needs one for Cmd+Q, About,
     // Services and the Window menu. Qt's own NSView answers the edit
@@ -170,6 +154,37 @@ pub fn after_first_frame() {
     if let Err(error) = std::thread::Builder::new()
         .name("dae-desktop".to_owned())
         .spawn(|| {
+            // Drop the D3D11 pre-warm device off the GUI thread now that the
+            // shell's own RHI device owns the GPU session.
+            crate::window::release_d3d11_prewarm();
+
+            // Warm shell-command COM metadata after the first frame so it does
+            // not compete with startup rendering.
+            crate::runtime::spawn(async {
+                if let Err(error) = dae_core::fs::shell_commands::warm_shell_commands().await {
+                    log::warn!(target: "dae::workspace", "shell-command warm-up failed: {error}");
+                }
+            });
+
+            #[cfg(windows)]
+            if dae_core::package::is_packaged() {
+                // The package manifest declares `windows.protocol`, so Windows
+                // already routes `dae://` here and does it per application
+                // rather than per executable path. Writing the per-user command
+                // on top of that would pin the scheme to the versioned
+                // directory the package happens to be installed in, which the
+                // next update renames.
+                log::info!(
+                    target: "dae::activation",
+                    "dae:// is provided by the package manifest"
+                );
+            } else if let Err(error) = register_url_scheme() {
+                log::warn!(
+                    target: "dae::activation",
+                    "could not register dae:// URL scheme: {error}"
+                );
+            }
+
             // The taskbar jump list (Windows) and the desktop entry's quick
             // actions (Linux) come from the same two documents; both are
             // rebuilt on navigation, so the first build can happen here.

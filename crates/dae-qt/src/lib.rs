@@ -122,12 +122,68 @@ pub mod window;
 pub mod workspace;
 pub mod workspace_store;
 
+/// Initializes the settings registry and runs legacy migrations once.
+///
+/// Called early from `main` so startup choices (`shell_first`, theme, custom UI
+/// font) can be read before `dae_qt::init` registers QML types.
+pub fn init_settings() {
+    use std::sync::Once;
+
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        if let Err(error) = dae_core::settings::init() {
+            log::error!(target: "dae", "settings initialization failed: {error}");
+        } else {
+            appearance::migrate_legacy();
+            preferences::migrate_legacy();
+        }
+    });
+}
+
 /// Process-wide setup that must run before the QML engine creates a window.
 pub fn init() {
+    // First, so the settings/profile lines below and every `dae-core` warning
+    // reach the file. Idempotent: the binary calls it before claiming the
+    // instance lock, and this call is then a no-op.
+    logging::init();
+    init_settings();
+    window::enable_diagnostics();
+    window::enable_alpha();
+    window::startup_mark("alpha");
+    // The application font is the fallback for every Text item that does not
+    // name a family; it has to be chosen before the first QML component is
+    // created so nothing paints in the old face and then reflows. This is also
+    // where the bundled Google Sans Flex / Google Sans Code resources enter the
+    // font database (proposal §6.2.1, §9.2); a custom UI family from settings
+    // is applied in the same call.
+    let ui_font = dae_core::settings::load_settings()
+        .ok()
+        .and_then(|settings| settings.fonts.ui_family)
+        .unwrap_or_default();
+    window::apply_fonts(&ui_font);
+
+    // The first font-database query builds the whole Windows database and CJK
+    // fallback face (~400–500 ms). Start it immediately after `apply_fonts`
+    // (which takes the same lock for `addApplicationFont`) so it overlaps with
+    // QML type registration, icon setup, engine creation, and tree build.
+    //
+    // Linux is excluded on purpose: Fontconfig's scan is ~5 ms there and Qt's
+    // face cache is per thread (`docs/decisions/linux-qt-startup.md`).
+    // `DAE_FONT_WARM=0` skips the worker on Windows for A/B measurement.
+    #[cfg(windows)]
+    if std::env::var_os("DAE_FONT_WARM")
+        .is_none_or(|value| value != std::ffi::OsStr::new("0"))
+    {
+        if let Err(error) = std::thread::Builder::new()
+            .name("dae-font-warm".to_owned())
+            .spawn(window::warm_font_database)
+        {
+            log::warn!(target: "dae", "could not start font warm thread: {error}");
+        }
+    }
+
     // Qt Bridge types are registered by hand instead of through a generated
-    // plugin, so this has to happen before `Main.qml` is parsed. `Startup` is
-    // the first module the migration moved; the list grows until CXX-Qt is
-    // gone and this becomes the only registration path.
+    // plugin, so this has to happen before `Main.qml` is parsed.
     use qtbridge::QmlElement as _;
     startup::Startup::register();
     session::Session::register();
@@ -168,34 +224,7 @@ pub fn init() {
     properties::PropertiesController::register();
     workspace::Workspace::register();
     file_chooser::FileChooser::register();
-    // First, so the settings/profile lines below and every `dae-core` warning
-    // reach the file. Idempotent: the binary calls it before claiming the
-    // instance lock, and this call is then a no-op.
-    logging::init();
-    window::enable_diagnostics();
     window::apply_app_identity();
-    window::enable_alpha();
-    window::startup_mark("alpha");
-    // The application font is the fallback for every Text item that does not
-    // name a family; it has to be chosen before the first QML component is
-    // created so nothing paints in the old face and then reflows. This is also
-    // where the bundled Google Sans Flex / Google Sans Code resources enter the
-    // font database (proposal §6.2.1, §9.2).
-    window::apply_fonts();
-    if let Err(error) = dae_core::settings::init() {
-        log::error!(target: "dae", "settings initialization failed: {error}");
-    } else {
-        appearance::migrate_legacy();
-        preferences::migrate_legacy();
-    }
-    // A custom UI family has to be chosen before the first QML document: every
-    // `Text` copies the application font when it is created. The mono family
-    // is a QML binding and updates live.
-    let ui_font = dae_core::settings::load_settings()
-        .ok()
-        .and_then(|settings| settings.fonts.ui_family)
-        .unwrap_or_default();
-    window::set_ui_font(&ui_font);
     // `format::size` is called from `data()`; it has to know the unit before
     // the first listing, not when the preferences singleton is first touched.
     preferences::apply_process_wide_preferences();

@@ -1287,6 +1287,20 @@ fn main() {
         resource
             .compile()
             .expect("compile packaging/icons/icon{,-dark}.ico and the SegmentHeap manifest into dae.exe");
+
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo:rustc-link-lib=delayimp");
+            for dll in [
+                "ghostty-vt.dll",
+                "mfreadwrite.dll",
+                "mfplat.dll",
+                "virtdisk.dll",
+                "rstrtmgr.dll",
+                "wintrust.dll",
+            ] {
+                println!("cargo:rustc-link-arg-bin=dae=/DELAYLOAD:{dll}");
+            }
+        }
     }
 
     // The C++ type descriptions for the two modules registered by hand at run

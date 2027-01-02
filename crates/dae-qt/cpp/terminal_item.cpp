@@ -43,6 +43,18 @@ static void initTerminalShaderResources()
     Q_UNUSED(initialized);
 }
 
+static void ensureTerminalNerdFontLoaded()
+{
+    static const bool loaded = [] {
+        const int id = QFontDatabase::addApplicationFont(
+            QStringLiteral(":/fonts/SymbolsNerdFontMono-Regular.ttf"));
+        if (id < 0)
+            qWarning("dae: bundled terminal font not loaded: :/fonts/SymbolsNerdFontMono-Regular.ttf");
+        return id >= 0;
+    }();
+    Q_UNUSED(loaded);
+}
+
 namespace dae_qt {
 
 namespace {
@@ -1246,6 +1258,7 @@ TerminalItem::TerminalItem(QQuickItem* parent)
 {
     setFlag(ItemHasContents, true);
     initTerminalShaderResources();
+    ensureTerminalNerdFontLoaded();
     setAcceptedMouseButtons(Qt::LeftButton | Qt::RightButton | Qt::MiddleButton);
     setAcceptHoverEvents(true);
     setFlag(ItemAcceptsInputMethod, true);

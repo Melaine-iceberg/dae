@@ -75,8 +75,13 @@ pub mod ffi {
         /// Sans Flex for Latin and numbers with the platform face behind it for
         /// Chinese, Google Sans Code for fixed pitch, and the platform's own
         /// faces behind them (proposal §6.2.1, §9.2).
+        ///
+        /// `custom` is the user's UI family from settings.toml; empty keeps
+        /// Google Sans Flex. Symbols Nerd Font Mono is loaded lazily when the
+        /// terminal item is first constructed.
         #[namespace = "dae_qt"]
-        fn dae_qt_apply_fonts();
+        #[rust_name = "dae_qt_apply_fonts"]
+        fn dae_qt_apply_fonts_rs(custom: &str);
 
         /// Replaces the application font's first family with the user's choice
         /// from settings.toml. Empty keeps the bundled Google Sans Flex.
@@ -88,6 +93,15 @@ pub mod ffi {
 
         #[namespace = "dae_qt"]
         fn dae_qt_warm_font_database();
+
+        #[namespace = "dae_qt"]
+        fn dae_qt_should_prewarm_d3d11() -> bool;
+
+        #[namespace = "dae_qt"]
+        fn dae_qt_prewarm_d3d11_sync();
+
+        #[namespace = "dae_qt"]
+        fn dae_qt_release_d3d11_prewarm();
 
         #[namespace = "dae_qt"]
         fn dae_qt_startup_begin();
@@ -109,7 +123,7 @@ pub mod ffi {
         /// being built (`DAE_SHELL_FIRST=1`). Dropped automatically on the real
         /// window's first frame.
         #[namespace = "dae_qt"]
-        fn dae_qt_show_placeholder(system_titlebar: bool);
+        fn dae_qt_show_placeholder(system_titlebar: bool, dark: bool);
 
         #[namespace = "dae_qt"]
         fn dae_qt_hide_placeholder();
@@ -534,8 +548,8 @@ pub fn blur_supported() -> bool {
     ffi::dae_qt_blur_supported()
 }
 
-pub fn apply_fonts() {
-    ffi::dae_qt_apply_fonts();
+pub fn apply_fonts(custom_ui_family: &str) {
+    ffi::dae_qt_apply_fonts(custom_ui_family);
 }
 
 /// Applies the user's UI family before the first QML document exists. Empty
@@ -591,6 +605,29 @@ pub fn warm_font_database() {
     ffi::dae_qt_warm_font_database();
 }
 
+/// Starts initializing a hardware `ID3D11Device` on a background thread and
+/// holds it alive until [`release_d3d11_prewarm`] runs after the first frame.
+/// No-op off Windows or when `DAE_D3D11_PREWARM=0`.
+pub fn spawn_d3d11_prewarm() {
+    #[cfg(windows)]
+    {
+        if ffi::dae_qt_should_prewarm_d3d11() {
+            if let Err(error) = std::thread::Builder::new()
+                .name("dae-d3d11-warm".to_owned())
+                .spawn(|| ffi::dae_qt_prewarm_d3d11_sync())
+            {
+                log::warn!(target: "dae", "could not start D3D11 pre-warm thread: {error}");
+            }
+        }
+    }
+}
+
+/// Releases the held D3D11 pre-warm device, if any. Safe to call multiple
+/// times or from a worker thread.
+pub fn release_d3d11_prewarm() {
+    ffi::dae_qt_release_d3d11_prewarm();
+}
+
 /// Hooks the main window's first `frameSwapped` for the startup timeline.
 pub fn watch_first_frame(engine_ptr: usize) {
     ffi::dae_qt_watch_first_frame(engine_ptr);
@@ -598,12 +635,12 @@ pub fn watch_first_frame(engine_ptr: usize) {
 
 /// Shows the stand-in window (`DAE_SHELL_FIRST=1`).
 ///
-/// It is a bare `QQuickWindow` with no content item, so it never touches the
-/// font database: its first frame can land while the QML tree is still being
-/// built and while the one-time font cost is being paid behind it. The real
-/// window's first frame drops it (`dae_qt_watch_first_frame`).
-pub fn show_placeholder(system_titlebar: bool) {
-    ffi::dae_qt_show_placeholder(system_titlebar);
+/// On Windows this is a pure Win32 window that paints synchronously before the
+/// QML engine starts loading; elsewhere it is a bare `QQuickWindow` with no
+/// content item. The real window's first frame drops it
+/// (`dae_qt_watch_first_frame`).
+pub fn show_placeholder(system_titlebar: bool, dark: bool) {
+    ffi::dae_qt_show_placeholder(system_titlebar, dark);
 }
 
 /// Drops the stand-in window if it is still up.

@@ -8,6 +8,13 @@
 #include <QMimeData>
 #include <QUrl>
 
+#if defined(Q_OS_WIN)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace dae_qt {
 namespace {
 
@@ -43,6 +50,25 @@ void dae_qt_set_clipboard_text(const QString& text)
 
 bool dae_qt_clipboard_has_payload()
 {
+#if defined(Q_OS_WIN)
+    // File drops are handled by the file-clipboard mirror, not payload paste.
+    if (IsClipboardFormatAvailable(CF_HDROP)) {
+        return false;
+    }
+    // Query USER32 format availability without opening the clipboard or
+    // calling OleGetClipboard() (which Qt's QMimeData::hasImage() invokes
+    // across ~16 MIME types with 3x retry delays whenever OLE clipboard
+    // access is contended or restricted).
+    static const UINT kPngFormat = RegisterClipboardFormatW(L"PNG");
+    if (IsClipboardFormatAvailable(CF_DIB)
+        || IsClipboardFormatAvailable(CF_DIBV5)
+        || IsClipboardFormatAvailable(CF_BITMAP)
+        || (kPngFormat != 0 && IsClipboardFormatAvailable(kPngFormat))) {
+        return true;
+    }
+    return IsClipboardFormatAvailable(CF_UNICODETEXT)
+        || IsClipboardFormatAvailable(CF_TEXT);
+#else
     const QClipboard* clipboard = QGuiApplication::clipboard();
     if (clipboard == nullptr) {
         return false;
@@ -55,6 +81,7 @@ bool dae_qt_clipboard_has_payload()
         return true;
     }
     return mime->hasText() && !clipboard->text(QClipboard::Clipboard).isEmpty();
+#endif
 }
 
 uint8_t dae_qt_read_clipboard_payload(QByteArray& out)

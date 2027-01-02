@@ -933,6 +933,16 @@ Window {
     TrashModel {
         id: trashModel
     }
+    Timer {
+        id: deferredStartupRefresh
+        interval: 250
+        repeat: false
+        onTriggered: {
+            if (!root.trashActive)
+                trashModel.refresh()
+            Workspace.refreshClipboard()
+        }
+    }
     /// The landing page is per-window so its git scan and refresh lifetime
     /// follow the window; the command palette reads the same instance.
     OverviewModel {
@@ -4409,10 +4419,13 @@ Window {
             ShellState.registerTabFactory(function () {
                 return tabComponent.createObject(null)
             })
-            const tearOffComponent = Qt.createComponent(
-                "qrc:/qt/qml/dae/qml/TearOffWindow.qml",
-                Component.PreferSynchronous)
+            let tearOffComponent = null
             ShellState.registerWindowFactory(function (properties) {
+                if (tearOffComponent === null) {
+                    tearOffComponent = Qt.createComponent(
+                        "qrc:/qt/qml/dae/qml/TearOffWindow.qml",
+                        Component.PreferSynchronous)
+                }
                 if (tearOffComponent === null || tearOffComponent.status !== Component.Ready) {
                     console.warn("dae: could not create a tab window: "
                                  + (tearOffComponent ? tearOffComponent.errorString() : "no component"))
@@ -4439,17 +4452,19 @@ Window {
 
         if (root.firstWindow) {
             Workspace.startSystemWatch()
-            // One process-wide warm-up, so the first right-click already has
-            // the installed apps' verbs instead of waiting on a COM surrogate.
-            Workspace.warmShellCommands()
+            // Shell-command warm-up runs from `activation::after_first_frame`
+            // so COM activation does not compete with cold startup rendering.
             if (root.config !== null)
                 root.startupPath = root.config.startupPath
         }
         root.applyBackdrop()
 
-        // The sidebar shows the bin's count, so the scan has to run before the
-        // trash surface is ever opened.
-        trashModel.refresh()
+        // The sidebar shows the bin's count, so refresh immediately when
+        // landing on the trash view; otherwise defer trash and initial clipboard
+        // polling past the first frame.
+        if (root.trashActive)
+            trashModel.refresh()
+        deferredStartupRefresh.start()
 
         if (root.initialTabs && root.initialTabs.length > 0) {
             root.tabs = root.initialTabs
@@ -4493,7 +4508,6 @@ Window {
         root.visible = true
         root.activationReady = true
         ShellState.noteActive(root.token, root.active)
-        Workspace.refreshClipboard()
         // A second launch that arrived while this window was being built has
         // been waiting in the native list; apply it now that the starting tab
         // exists, so the first target reuses that tab instead of duplicating it.
