@@ -6796,6 +6796,11 @@
         <translation>已接管双击文件夹与盘符。如需替换 Win+E，建议使用 PowerToys Keyboard Manager 重映射。</translation>
     </message>
     <message>
+        <location filename="../SettingsPanel.qml" line="649"/>
+        <source>卸载 MSIX 版前请先点击「取消默认」，避免残留注册表项。</source>
+        <translation>卸载 MSIX 版前请先点击「取消默认」，避免残留注册表项。</translation>
+    </message>
+    <message>
         <location filename="../SettingsPanel.qml" line="437"/>
         <source>macOS 不允许应用自行取消默认身份，请在访达的设置中选择其他应用。</source>
         <translation>macOS 不允许应用自行取消默认身份，请在访达的设置中选择其他应用。</translation>

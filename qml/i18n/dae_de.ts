@@ -6806,6 +6806,11 @@
         <translation>Öffnet Ordner und Laufwerke per Doppelklick. Für Win+E empfiehlt sich PowerToys Keyboard Manager.</translation>
     </message>
     <message>
+        <location filename="../SettingsPanel.qml" line="649"/>
+        <source>卸载 MSIX 版前请先点击「取消默认」，避免残留注册表项。</source>
+        <translation>Klicken Sie vor der Deinstallation des MSIX-Pakets auf „Standard aufheben“, um verbleibende Registrierungseinträge zu vermeiden.</translation>
+    </message>
+    <message>
         <location filename="../SettingsPanel.qml" line="437"/>
         <source>macOS 不允许应用自行取消默认身份，请在访达的设置中选择其他应用。</source>
         <translation>macOS erlaubt einer App nicht, sich selbst als Standard abzuwählen; wählen Sie eine andere App in den Finder-Einstellungen.</translation>

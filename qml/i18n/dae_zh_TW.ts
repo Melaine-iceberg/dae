@@ -6794,6 +6794,11 @@
         <translation>已接管雙擊資料夾與磁碟機。如需取代 Win+E，建議使用 PowerToys Keyboard Manager 重新對應。</translation>
     </message>
     <message>
+        <location filename="../SettingsPanel.qml" line="649"/>
+        <source>卸载 MSIX 版前请先点击「取消默认」，避免残留注册表项。</source>
+        <translation>解除安裝 MSIX 版前請先點擊「取消預設」，避免殘留登錄檔項目。</translation>
+    </message>
+    <message>
         <location filename="../SettingsPanel.qml" line="437"/>
         <source>macOS 不允许应用自行取消默认身份，请在访达的设置中选择其他应用。</source>
         <translation>macOS 不允許應用自行取消預設身份，請在訪達的設定中選擇其他應用。</translation>

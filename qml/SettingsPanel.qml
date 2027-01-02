@@ -644,6 +644,11 @@ FocusScope {
         switch (text) {
         case "Handles double-clicking folders and drives. To remap Win+E, use PowerToys Keyboard Manager.":
             return qsTr("已接管双击文件夹与盘符。如需替换 Win+E，建议使用 PowerToys Keyboard Manager 重映射。")
+        case "Handles double-clicking folders and drives. To remap Win+E, use PowerToys Keyboard Manager. Before uninstalling the MSIX package, click Unset default to avoid leftover registry entries.":
+            return qsTr("已接管双击文件夹与盘符。如需替换 Win+E，建议使用 PowerToys Keyboard Manager 重映射。")
+                + " " + qsTr("卸载 MSIX 版前请先点击「取消默认」，避免残留注册表项。")
+        case "Before uninstalling the MSIX package, click Unset default to avoid leftover registry entries.":
+            return qsTr("卸载 MSIX 版前请先点击「取消默认」，避免残留注册表项。")
         case "macOS does not allow apps to remove their default status. Choose another app in Finder settings.":
             return qsTr("macOS 不允许应用自行取消默认身份，请在访达的设置中选择其他应用。")
         case "The registered file manager entry is out of date. Set dae as the default again.":

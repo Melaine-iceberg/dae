@@ -6794,6 +6794,11 @@
         <translation>폴더와 드라이브 두 번 클릭을 처리합니다. Win+E를 바꾸려면 PowerToys Keyboard Manager 사용을 권장합니다.</translation>
     </message>
     <message>
+        <location filename="../SettingsPanel.qml" line="649"/>
+        <source>卸载 MSIX 版前请先点击「取消默认」，避免残留注册表项。</source>
+        <translation>MSIX 버전을 제거하기 전에 레지스트리 항목이 남지 않도록 '기본값 해제'를 클릭하세요.</translation>
+    </message>
+    <message>
         <location filename="../SettingsPanel.qml" line="437"/>
         <source>macOS 不允许应用自行取消默认身份，请在访达的设置中选择其他应用。</source>
         <translation>macOS에서는 앱이 스스로 기본 앱을 해제할 수 없습니다. Finder 설정에서 다른 앱을 선택하세요.</translation>

@@ -748,6 +748,8 @@ mod windows_impl {
     const CLASSES_DIR: &str = r"Software\Classes\Directory";
     const CLASSES_DRIVE: &str = r"Software\Classes\Drive";
     const WINDOWS_DEFAULT_NOTE: &str = "default_manager.windows_default_note";
+    const WINDOWS_MSIX_DEFAULT_NOTE: &str = "default_manager.windows_msix_default_note";
+    const WINDOWS_MSIX_UNINSTALL_NOTE: &str = "default_manager.windows_msix_uninstall_note";
 
     /// Appends `\.` to `%1` so a drive root like `C:\` expands to `"C:\\."`
     /// instead of `"C:\"` (where `\"` would escape the closing quote under
@@ -1023,10 +1025,20 @@ mod windows_impl {
             || value_exists(&format!(r"{CLASSES_DIR}\shell\{VERB}\command"), "")
             || value_exists(&format!(r"{CLASSES_DRIVE}\shell\{VERB}\command"), "")
             || value_exists(&format!(r"{CLASSES_DIR}\OpenWithProgids"), PROGID);
+        let packaged = dae_core::package::is_packaged();
         let detail = if is_default {
-            Some(WINDOWS_DEFAULT_NOTE.to_string())
+            Some(
+                if packaged {
+                    WINDOWS_MSIX_DEFAULT_NOTE
+                } else {
+                    WINDOWS_DEFAULT_NOTE
+                }
+                .to_string(),
+            )
         } else if is_registered {
             Some("default_manager.stale_handler".to_string())
+        } else if packaged {
+            Some(WINDOWS_MSIX_UNINSTALL_NOTE.to_string())
         } else {
             None
         };

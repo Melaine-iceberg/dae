@@ -129,14 +129,23 @@ function Read-PackageManifest([string]$path) {
   $protocol = $document.SelectSingleNode(
     "//*[local-name()='Extension'][@Category='windows.protocol']//*[local-name()='Protocol']/@Name")
   $application = $document.SelectSingleNode("//*[local-name()='Application']")
+  $unvirtualizedCap = $document.SelectSingleNode(
+    "//*[local-name()='Capability'][@Name='unvirtualizedResources']")
+  $excludedKeys = @(
+    $document.SelectNodes(
+      "//*[local-name()='RegistryWriteVirtualization']//*[local-name()='ExcludedKey']") |
+      ForEach-Object { $_.InnerText.Trim() }
+  )
 
   [pscustomobject]@{
-    Name        = $identity.Name
-    Version     = $identity.Version
-    Publisher   = $identity.Publisher
-    AppId       = $application.Id
-    Scheme      = if ($protocol) { $protocol.Value } else { $null }
-    Alias       = if ($alias) { $alias.Value } else { $null }
+    Name                       = $identity.Name
+    Version                    = $identity.Version
+    Publisher                  = $identity.Publisher
+    AppId                      = $application.Id
+    Scheme                     = if ($protocol) { $protocol.Value } else { $null }
+    Alias                      = if ($alias) { $alias.Value } else { $null }
+    HasUnvirtualizedResources  = ($null -ne $unvirtualizedCap)
+    ExcludedKeys               = $excludedKeys
   }
 }
 
@@ -152,6 +161,15 @@ function Assert-Manifest($manifest) {
     ($manifest.Alias -eq 'dae.exe') "alias=$($manifest.Alias)"
   Write-Check 'application id is the one the checks launch' `
     ($manifest.AppId -eq 'dae') "id=$($manifest.AppId)"
+  Write-Check 'unvirtualizedResources capability is declared' `
+    $manifest.HasUnvirtualizedResources "present=$($manifest.HasUnvirtualizedResources)"
+  foreach ($key in @(
+      'HKEY_CURRENT_USER\Software\Classes\dae.folder',
+      'HKEY_CURRENT_USER\Software\Classes\Directory',
+      'HKEY_CURRENT_USER\Software\Classes\Drive')) {
+    $present = $manifest.ExcludedKeys -contains $key
+    Write-Check "registry exclusion covers $key" $present ("excluded=$($manifest.ExcludedKeys -join ', ')")
+  }
 }
 
 function Stop-RunningInstance {
@@ -433,18 +451,15 @@ if ($command) {
   if ($command -like "*Microsoft\WindowsApps\dae.exe*") {
     Write-Check 'the registration points at the stable alias' $true $command
   } else {
-    # Not a failure in this shape, for two separate reasons. A portable build
+    # Not a failure in this shape: `Package.appxmanifest` now excludes
+    # `dae.folder`, `Directory` and `Drive` from registry write virtualization
+    # so MSIX can write the stable alias to real HKCU, while a portable build
     # that registered the handler before the package was installed leaves a
-    # working path behind, and `default_manager::refresh` deliberately does not
-    # take over a registration whose executable still resolves. And the write
-    # this package *does* attempt never reaches HKCU: Windows redirects it into
-    # the per-app hive (%LOCALAPPDATA%\Packages\<PFN>\SystemAppData\Helium\
-    # UserClasses.dat), so Explorer cannot see it either. Both are recorded in
-    # docs/decisions/engine-qt-quick.md §9.15.
+    # working path behind that `default_manager::refresh` deliberately does not
+    # take over. See docs/decisions/engine-qt-quick.md §9.15.
     Write-Host ("  NOTE  registration points elsewhere: {0}" -f $command) -ForegroundColor Yellow
-    Write-Host '        Not counted as a failure — see the note in §9.15: package'
-    Write-Host '        writes land in the per-app hive, and a living portable'
-    Write-Host '        registration is left alone on purpose.'
+    Write-Host '        Not counted as a failure — a living portable registration'
+    Write-Host '        is preserved on purpose by default_manager::refresh.'
   }
 }
 

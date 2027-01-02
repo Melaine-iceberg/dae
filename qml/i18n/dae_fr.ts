@@ -6806,6 +6806,11 @@
         <translation>Gère le double-clic sur les dossiers et lecteurs. Pour réaffecter Win+E, utilisez PowerToys Keyboard Manager.</translation>
     </message>
     <message>
+        <location filename="../SettingsPanel.qml" line="649"/>
+        <source>卸载 MSIX 版前请先点击「取消默认」，避免残留注册表项。</source>
+        <translation>Avant de désinstaller le paquet MSIX, cliquez sur « Retirer par défaut » pour éviter les entrées résiduelles dans le registre.</translation>
+    </message>
+    <message>
         <location filename="../SettingsPanel.qml" line="437"/>
         <source>macOS 不允许应用自行取消默认身份，请在访达的设置中选择其他应用。</source>
         <translation>macOS ne permet pas à une application de se retirer elle-même des applications par défaut ; choisissez une autre application dans les réglages du Finder.</translation>

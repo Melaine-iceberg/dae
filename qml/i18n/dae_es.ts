@@ -6806,6 +6806,11 @@
         <translation>Abre carpetas y unidades con doble clic. Para reasignar Win+E, use PowerToys Keyboard Manager.</translation>
     </message>
     <message>
+        <location filename="../SettingsPanel.qml" line="649"/>
+        <source>卸载 MSIX 版前请先点击「取消默认」，避免残留注册表项。</source>
+        <translation>Antes de desinstalar el paquete MSIX, haz clic en «Quitar predeterminado» para evitar entradas residuales en el registro.</translation>
+    </message>
+    <message>
         <location filename="../SettingsPanel.qml" line="437"/>
         <source>macOS 不允许应用自行取消默认身份，请在访达的设置中选择其他应用。</source>
         <translation>macOS no permite que una aplicación se quite a sí misma como predeterminada; elija otra aplicación en los ajustes de Finder.</translation>

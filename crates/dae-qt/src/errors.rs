@@ -222,6 +222,12 @@ pub(crate) fn default_manager_detail(code: &str) -> &'static str {
         "default_manager.windows_default_note" => {
             "Handles double-clicking folders and drives. To remap Win+E, use PowerToys Keyboard Manager."
         }
+        "default_manager.windows_msix_default_note" => {
+            "Handles double-clicking folders and drives. To remap Win+E, use PowerToys Keyboard Manager. Before uninstalling the MSIX package, click Unset default to avoid leftover registry entries."
+        }
+        "default_manager.windows_msix_uninstall_note" => {
+            "Before uninstalling the MSIX package, click Unset default to avoid leftover registry entries."
+        }
         "default_manager.cannot_unset_macos" => {
             "macOS does not allow apps to remove their default status. Choose another app in Finder settings."
         }
@@ -332,6 +338,14 @@ mod tests {
         assert_eq!(
             default_manager_detail("default_manager.windows_default_note"),
             "Handles double-clicking folders and drives. To remap Win+E, use PowerToys Keyboard Manager."
+        );
+        assert_eq!(
+            default_manager_detail("default_manager.windows_msix_default_note"),
+            "Handles double-clicking folders and drives. To remap Win+E, use PowerToys Keyboard Manager. Before uninstalling the MSIX package, click Unset default to avoid leftover registry entries."
+        );
+        assert_eq!(
+            default_manager_detail("default_manager.windows_msix_uninstall_note"),
+            "Before uninstalling the MSIX package, click Unset default to avoid leftover registry entries."
         );
         assert_eq!(
             default_manager_detail("default_manager.stale_handler"),

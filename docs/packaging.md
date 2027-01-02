@@ -278,23 +278,25 @@ CI 的 `qt` 作业能给。
 2. **`dae://` 由清单声明。** `activation::claim()` 在打包运行时跳过
    `HKCU\Software\Classes\dae` 写入 —— 再写一条按用户的命令只会把 scheme 钉在
    下一次更新就会消失的路径上。
-3. **默认文件管理器：路径选对了，但写不出去。** 清单声明了
+3. **默认文件管理器：已通过细粒度 `virtualization:ExcludedKeys` 放行。** 清单声明了
    `windows.appExecutionAlias`（`Alias="dae.exe"`），Windows 把它暴露为
    `%LOCALAPPDATA%\Microsoft\WindowsApps\dae.exe`，跨版本稳定。
-   `default_manager` 在打包运行时确实把 `dae.folder` 指向这条别名而不是版本目录，
+   `default_manager` 在打包运行时把 `dae.folder`、`Directory`、`Drive` 指向这条别名而不是版本目录，
    `claim()` 每次启动也只重写「目标已不存在」的注册 —— 一个仍能解析的注册
    （别人在用的、或便携版被挪走前的旧路径还在时）不会被旁边的开发构建抢走。
 
-   **但打包应用的 `HKCU\Software\Classes` 写入会被 Windows 重定向到每应用注册表**
-   （`%LOCALAPPDATA%\Packages\<PFN>\SystemAppData\Helium\UserClasses.dat`），
-   真实注册表不变，Explorer 看不到。2026-11-01 的真机证据见
-   [`decisions/engine-qt-quick.md`](decisions/engine-qt-quick.md) §9.15：日志报
-   「re-pointing it at …\WindowsApps\dae.exe」且无错误，真实 `HKCU` 却仍是旧值，
-   而 `UserClasses.dat` 里能找到 `dae.folder`、`DefaultIcon`、`command`、
-   `OpenWithProgids` 这些键名。
+   早先默认开启的 MSIX 注册表写入虚拟化会把 `HKCU\Software\Classes` 重定向到
+   `%LOCALAPPDATA%\Packages\<PFN>\SystemAppData\Helium\UserClasses.dat`，导致
+   Explorer 看不到（见 [`decisions/engine-qt-quick.md`](decisions/engine-qt-quick.md)
+   §9.15 的 2026-11-01 记录）。现在 `Package.appxmanifest` 声明了受限能力
+   `unvirtualizedResources`，并通过 `<virtualization:RegistryWriteVirtualization>`
+   **仅排除**以下三个键：
+   - `HKEY_CURRENT_USER\Software\Classes\dae.folder`
+   - `HKEY_CURRENT_USER\Software\Classes\Directory`
+   - `HKEY_CURRENT_USER\Software\Classes\Drive`
 
-   结论：**MSIX 版里「设为默认文件管理器」当前不生效**，需要清单声明或改用系统
-   设置的引导，属于未决的产品项 —— 候选方案列在 §9.15 末尾。
+   其余 `HKCU` 写入仍保持隔离在包私有 hive 中。卸载 MSIX 不会自动清理这三个真实
+   注册表键，因此设置页在打包形态下会提示用户在卸载前先点击「取消默认」。
 
 ### 3.2 验收脚本
 
@@ -337,7 +339,8 @@ Get-AppxPackage -Name dae | Remove-AppxPackage
 | 升级后旧安装目录消失、只注册了一个版本 | Windows 变成了并存安装，两次打开会各开一个窗口 |
 | 进程真的起来了、日志写进 `%LOCALAPPDATA%\com.melaine.dae\logs\dae.log` | 全信任包不被重定向，日志必须与便携版同一处 |
 | 深链后进程数仍为 1 | 转发失败，成了两个实例抢一个窗口 |
-| `HKCU\…\dae.folder\shell\open\command` 指向 `WindowsApps\dae.exe` | **只记录，不判失败**：打包应用的写入被重定向到每应用注册表（§3.1 第 3 条），所以这条在 MSIX 下永远拿不到别名；输出 `NOTE` 而不是 `FAIL`，指向便携版的旧值则是安装前遗留 |
+| 清单声明 `unvirtualizedResources` 与 3 个 `ExcludedKey` | MSIX 写入 `dae.folder` / `Directory` / `Drive` 会被重定向到私有 Helium hive，Explorer 看不到 |
+| `HKCU\…\dae.folder\shell\open\command` 指向 `WindowsApps\dae.exe` | **只记录，不判失败**：MSIX 已通过 `ExcludedKeys` 可以写入别名，但若安装前已有仍存在的便携版注册，`default_manager::refresh` 会刻意保留它，因此输出 `NOTE` 而不是 `FAIL` |
 
 ### 3.3 状态
 
@@ -377,8 +380,13 @@ Get-AppxPackage -Name dae | Remove-AppxPackage
   ——说明 `-status` 已被接受、走到权限判断；`Add-AppxPackage` 用新版本替换旧包
   （旧安装目录消失、只注册一个版本），标签索引与 `hello.txt` 的 NTFS `dae.tags`
   流跨升级保留（侧栏仍显示 `smoke 1`）。
-- **未决**：`dae.folder` 在打包形态下写不进真实注册表（§3.1 第 3 条），
-  即 MSIX 版「设为默认文件管理器」不生效。细节与候选方案见
+- **细粒度注册表去虚拟化已验证（2027-01-02）**：在 `Package.appxmanifest` 声明
+  `unvirtualizedResources` 与 `<virtualization:ExcludedKeys>`（仅排除
+  `dae.folder`、`Directory`、`Drive`）并临时注册实测：容器内写入
+  `HKCU\Software\Classes\dae.folder\regvirt_probe` 可被宿主机 `reg query` 直接读到；
+  写入未排除的 `HKCU\Software\Classes\dae.regvirt.outside` 在宿主机不可见，并仍
+  落入 `Packages\<PFN>\SystemAppData\Helium\UserClasses.dat`。设置页已增加 MSIX
+  卸载前点击「取消默认」的提示。细节见
   [`decisions/engine-qt-quick.md`](decisions/engine-qt-quick.md) §9.15。
 
 ---
@@ -390,9 +398,9 @@ Get-AppxPackage -Name dae | Remove-AppxPackage
   代码已落地，但只能由 `qt-check.yml` 的 `macos-latest` 腿保证编译，无法验收；
 - MSIX 走系统部署 API 做应用内「检查更新」—— 需要 `packageManagement` 能力与
   Store 之外的签名信任，属独立决定（§9.7.3-3 的后半段）；
-- MSIX 形态下的「设为默认文件管理器」—— Windows 把打包应用的 `HKCU\Software\Classes`
-  写入重定向到包私有 hive，Explorer 不读。按产品定位（Linux 优先）不修，理由与取舍
-  见 `decisions/engine-qt-quick.md` §9.15。
+- MSIX 形态下「设为默认文件管理器」已通过 `virtualization:ExcludedKeys` 放行，
+  但卸载前需手动点击「取消默认」避免残留那三个真实 `HKCU` 键；若将来上架
+  Microsoft Store，`unvirtualizedResources` 受限能力需要额外审核。
 
 Linux 侧的运行时手测已经跑完（parity §4 可执行 11 项全通过，见 §9.14），不再是缺口。
 

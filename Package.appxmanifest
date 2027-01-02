@@ -12,7 +12,8 @@
   xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
   xmlns:desktop10="http://schemas.microsoft.com/appx/manifest/desktop/windows10/10"
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
-  IgnorableNamespaces="uap uap2 uap3 uap10 desktop desktop4 desktop6 desktop10 rescap">
+  xmlns:virtualization="http://schemas.microsoft.com/appx/manifest/virtualization/windows10"
+  IgnorableNamespaces="uap uap2 uap3 uap10 desktop desktop4 desktop6 desktop10 rescap virtualization">
 
   <Identity
     Name="dae"
@@ -23,6 +24,17 @@
     <DisplayName>dae</DisplayName>
     <PublisherDisplayName>Mt342</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
+    <!-- Exclude only the `HKCU\Software\Classes` keys used by
+         `default_manager` from MSIX registry write virtualization so "Set as
+         default file manager" reaches the real user hive that Explorer reads
+         while all other `HKCU` writes remain isolated in the package. -->
+    <virtualization:RegistryWriteVirtualization>
+      <virtualization:ExcludedKeys>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\dae.folder</virtualization:ExcludedKey>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Directory</virtualization:ExcludedKey>
+        <virtualization:ExcludedKey>HKEY_CURRENT_USER\Software\Classes\Drive</virtualization:ExcludedKey>
+      </virtualization:ExcludedKeys>
+    </virtualization:RegistryWriteVirtualization>
     <uap10:PackageIntegrity>
       <uap10:Content Enforcement="on"/>
     </uap10:PackageIntegrity>
@@ -134,5 +146,6 @@
   <Capabilities>
     <rescap:Capability Name="runFullTrust" />
     <rescap:Capability Name="packageManagement" />
+    <rescap:Capability Name="unvirtualizedResources" />
   </Capabilities>
 </Package>

@@ -2108,6 +2108,24 @@ Windows 侧的第二形态；为一个非主平台引入 `desktop:Extension`（�
 结论写在这里而不是只写在代码注释里，是因为它的依据是产品定位（Linux 优先），
 不是技术判断——将来若 MSIX 变成主分发形态，这一条需要重新审视。
 
+**后续更新（2027-01-02）：已通过细粒度 `virtualization:ExcludedKeys` 解决。**
+在 `Package.appxmanifest` 声明 `<rescap:Capability Name="unvirtualizedResources" />`
+并用 `<virtualization:RegistryWriteVirtualization>` 仅排除 `default_manager` 使用的
+3 个键（`HKEY_CURRENT_USER\Software\Classes\dae.folder`、`Directory`、`Drive`）。
+临时注册开发包（`dae_9p0mka2v8xp6r`）后在容器内跑正反两项探针实测：
+
+- 正向（排除列表内）：`HKCU\Software\Classes\dae.folder\regvirt_probe` → 宿主机
+  `reg query` 直接读到 `(Default) REG_SZ ok`（exit `0`）；
+- 反向（排除列表外）：`HKCU\Software\Classes\dae.regvirt.outside` → 宿主机
+  `reg query` 未找到（exit `1`），且
+  `%LOCALAPPDATA%\Packages\dae_9p0mka2v8xp6r\SystemAppData\Helium\UserClasses.dat`
+  被创建（8192 字节），说明其余 `HKCU` 写入仍受隔离保护。
+
+因为卸载 MSIX 不会自动清理排除列表里的真实 `HKCU` 键，设置页在打包形态下新增了
+提示：「卸载 MSIX 版前请先点击「取消默认」，避免残留注册表项。」（同步更新 9 份
+`.ts` 翻译）。`unvirtualizedResources` 属受限能力，若未来上架 Microsoft Store
+需额外审核。
+
 **验收动作（可重跑）。**
 
 ```powershell

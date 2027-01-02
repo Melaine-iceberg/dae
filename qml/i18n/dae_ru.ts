@@ -6818,6 +6818,11 @@
         <translation>Обрабатывает двойной щелчок по папкам и дискам. Для замены Win+E рекомендуется PowerToys Keyboard Manager.</translation>
     </message>
     <message>
+        <location filename="../SettingsPanel.qml" line="649"/>
+        <source>卸载 MSIX 版前请先点击「取消默认」，避免残留注册表项。</source>
+        <translation>Перед удалением пакета MSIX нажмите «Снять по умолчанию», чтобы избежать оставшихся записей в реестре.</translation>
+    </message>
+    <message>
         <location filename="../SettingsPanel.qml" line="437"/>
         <source>macOS 不允许应用自行取消默认身份，请在访达的设置中选择其他应用。</source>
         <translation>macOS не позволяет приложению снять себя с роли по умолчанию; выберите другое приложение в настройках Finder.</translation>
